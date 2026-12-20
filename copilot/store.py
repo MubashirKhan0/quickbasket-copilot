@@ -1,6 +1,14 @@
 from __future__ import annotations
 
+import copy
+import json
 import re
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+from copilot.config import store_today
+from copilot.safety import mask_pii
 
 ORDER_ID_PATTERN = re.compile(r"^#?\s*QB(?:\s*-\s*|\s*)?(\d{4})$", re.IGNORECASE)
 
@@ -14,3 +22,121 @@ def normalize_order_id(text: str) -> str | None:
     if match is None:
         return None
     return f"QB-{match.group(1)}"
+
+
+def _mask_phone(phone: str) -> str:
+    digits = re.sub(r"\D", "", phone)
+    if len(digits) < 6:
+        return "[PHONE]"
+    return f"{digits[:4]}-{'*' * (len(digits) - 6)}{digits[-2:]}"
+
+
+def _parse_date(value: Any) -> date | None:
+    if isinstance(value, date):
+        return value
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return date.fromisoformat(value.strip())
+    except ValueError:
+        return None
+
+
+class Store:
+    """In-memory QuickBasket store with its own tickets and refunds."""
+
+    def __init__(self, data_dir: str | Path = "data", today: str | None = None) -> None:
+        self._data_path = self._resolve_data_dir(data_dir)
+
+        today_text = store_today() if today is None else today
+        today_date = _parse_date(today_text)
+        if today_date is None:
+            raise ValueError(f"Invalid store date: {today_text!r}")
+        self._today_date = today_date
+
+        self._tickets: list[dict[str, Any]] = []
+        self._refunds: list[dict[str, Any]] = []
+
+        self._products = self._load_products()
+        self._product_by_sku = {product["sku"].upper(): product for product in self._products}
+        self._orders = self._load_orders()
+
+    @staticmethod
+    def _resolve_data_dir(data_dir: str | Path) -> Path:
+        path = Path(data_dir)
+        if not path.is_dir() and str(data_dir) == "data":
+            fallback = Path(__file__).resolve().parent.parent / "data"
+            if fallback.is_dir():
+                return fallback
+        if not path.is_dir():
+            raise FileNotFoundError(f"Data folder not found: {path}")
+        return path
+
+    def _load_products(self) -> list[dict[str, Any]]:
+        products_path = self._data_path / "products.json"
+        with products_path.open(encoding="utf-8") as handle:
+            raw_products = json.load(handle)
+
+        return [
+            {
+                "sku": str(product["sku"]),
+                "name": str(product["name"]),
+                "category": str(product["category"]),
+                "price": int(product["price"]),
+                "in_stock": bool(product["in_stock"]),
+            }
+            for product in raw_products
+        ]
+
+    def _load_orders(self) -> dict[str, dict[str, Any]]:
+        orders_path = self._data_path / "orders.json"
+        with orders_path.open(encoding="utf-8") as handle:
+            raw_orders = json.load(handle)
+
+        orders: dict[str, dict[str, Any]] = {}
+        for raw_order in raw_orders:
+            order = self._build_order(raw_order)
+            orders[order["order_id"].upper()] = order
+        return orders
+
+    def _build_order(self, raw_order: dict[str, Any]) -> dict[str, Any]:
+        items: list[dict[str, Any]] = []
+        for raw_item in raw_order.get("items", []):
+            raw_sku = str(raw_item["sku"])
+            product = self._product_by_sku.get(raw_sku.upper())
+            quantity = int(raw_item["qty"])
+            price = int(raw_item["price"])
+            items.append(
+                {
+                    "sku": product["sku"] if product else raw_sku,
+                    "name": product["name"] if product else raw_sku,
+                    "category": product["category"] if product else "unknown",
+                    "qty": quantity,
+                    "price": price,
+                    "line_total": quantity * price,
+                }
+            )
+
+        return {
+            "order_id": str(raw_order["order_id"]),
+            "customer_name": str(raw_order.get("customer_name", "")),
+            "phone": _mask_phone(str(raw_order.get("phone", ""))),
+            "area": str(raw_order.get("area", "")),
+            "note": mask_pii(str(raw_order.get("note") or "")),
+            "status": str(raw_order.get("status", "")),
+            "placed_on": raw_order.get("placed_on"),
+            "delivered_on": raw_order.get("delivered_on"),
+            "items": items,
+            "delivery_fee": int(raw_order.get("delivery_fee", 0)),
+            "total": int(raw_order.get("total", 0)),
+        }
+
+    def get_order(self, order_id: str) -> dict[str, Any] | None:
+        normalized_id = normalize_order_id(order_id)
+        if normalized_id is None:
+            return None
+
+        order = self._orders.get(normalized_id.upper())
+        if order is None:
+            return None
+        return copy.deepcopy(order)

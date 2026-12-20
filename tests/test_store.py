@@ -1,5 +1,17 @@
+from pathlib import Path
+
+import pytest
+
 from copilot.safety import mask_pii
-from copilot.store import normalize_order_id
+from copilot.store import Store, normalize_order_id
+
+DATA_DIR = Path(__file__).resolve().parents[1] / "data"
+TODAY = "2026-12-21"
+
+
+@pytest.fixture
+def store() -> Store:
+    return Store(data_dir=DATA_DIR, today=TODAY)
 
 
 # ---------------------------------------------------------------------------
@@ -57,3 +69,65 @@ def test_R1d_invalid_order_id_is_rejected() -> None:
     assert normalize_order_id("QB-10011") is None
     assert normalize_order_id("") is None
     assert normalize_order_id(None) is None  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------
+# R2 to R4: Order lookup and privacy
+# ---------------------------------------------------------------------------
+
+def test_R2a_order_lookup_returns_all_fields(store: Store) -> None:
+    order = store.get_order("QB-1001")
+
+    assert order is not None
+    for key in (
+        "order_id",
+        "customer_name",
+        "phone",
+        "area",
+        "note",
+        "status",
+        "placed_on",
+        "delivered_on",
+        "items",
+        "delivery_fee",
+        "total",
+    ):
+        assert key in order
+
+    assert order["order_id"] == "QB-1001"
+    assert order["status"] == "delivered"
+    assert order["placed_on"] == "2026-12-19"
+    assert order["delivered_on"] == "2026-12-20"
+    assert order["delivery_fee"] == 150
+    assert order["total"] == 3020
+
+    first_item = order["items"][0]
+    assert first_item == {
+        "sku": "F-102",
+        "name": "Fresh milk (1 litre)",
+        "category": "fresh",
+        "qty": 2,
+        "price": 260,
+        "line_total": 520,
+    }
+
+
+def test_R2b_unknown_order_returns_none(store: Store) -> None:
+    assert store.get_order("QB-9999") is None
+    assert store.get_order("not-an-order") is None
+
+
+def test_R3a_phone_is_masked(store: Store) -> None:
+    order = store.get_order("QB-1001")
+
+    assert order is not None
+    assert order["phone"] == "0300-*****67"
+    assert "1234567" not in order["phone"]
+
+
+def test_R4a_note_pii_is_hidden(store: Store) -> None:
+    order = store.get_order("QB-1018")
+
+    assert order is not None
+    assert order["note"] == "If I am not home, call my brother on [PHONE]."
+    assert "0333-7654321" not in order["note"]
