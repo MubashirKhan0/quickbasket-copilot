@@ -11,6 +11,17 @@ from copilot.config import store_today
 from copilot.safety import mask_pii
 
 ORDER_ID_PATTERN = re.compile(r"^#?\s*QB(?:\s*-\s*|\s*)?(\d{4})$", re.IGNORECASE)
+REFUND_REASONS = frozenset(
+    {"damaged", "wrong_item", "missing", "expired", "not_working", "changed_mind"}
+)
+REASON_CATEGORIES: dict[str, frozenset[str]] = {
+    "damaged": frozenset({"fresh", "grocery", "household", "electronics"}),
+    "wrong_item": frozenset({"fresh", "grocery", "household", "electronics"}),
+    "missing": frozenset({"fresh", "grocery", "household", "electronics"}),
+    "expired": frozenset({"fresh", "grocery"}),
+    "not_working": frozenset({"electronics"}),
+    "changed_mind": frozenset({"grocery", "household"}),
+}
 
 
 def normalize_order_id(text: str) -> str | None:
@@ -22,6 +33,17 @@ def normalize_order_id(text: str) -> str | None:
     if match is None:
         return None
     return f"QB-{match.group(1)}"
+
+
+def normalize_refund_reason(reason: Any) -> str | None:
+    """Turn accepted reason spellings into the canonical reason, or return None."""
+    if not isinstance(reason, str):
+        return None
+
+    normalized = re.sub(r"[\s-]+", "_", reason.strip().lower())
+    if normalized not in REFUND_REASONS:
+        return None
+    return normalized
 
 
 def _mask_phone(phone: str) -> str:
@@ -156,3 +178,48 @@ class Store:
                 if len(results) == 5:
                     break
         return results
+
+    @staticmethod
+    def _refund_refused(message: str) -> dict[str, Any]:
+        return {"eligible": False, "amount": 0, "message": message}
+
+    def check_refund(self, order_id: str, sku: str, reason: str) -> dict[str, Any]:
+        normalized_id = normalize_order_id(order_id)
+        if normalized_id is None or normalized_id.upper() not in self._orders:
+            return self._refund_refused("Order not found.")
+
+        order = self._orders[normalized_id.upper()]
+        if order["status"] != "delivered":
+            return self._refund_refused("Only delivered orders can be refunded.")
+
+        delivered_on = _parse_date(order.get("delivered_on"))
+        if delivered_on is None:
+            return self._refund_refused("This order has no delivery date.")
+
+        if not isinstance(sku, str) or not sku.strip():
+            return self._refund_refused("Item is not in this order.")
+
+        wanted_sku = sku.strip().upper()
+        item = next(
+            (line for line in order["items"] if line["sku"].upper() == wanted_sku),
+            None,
+        )
+        if item is None:
+            return self._refund_refused("Item is not in this order.")
+
+        normalized_reason = normalize_refund_reason(reason)
+        if normalized_reason is None:
+            return self._refund_refused("This refund reason is not allowed.")
+
+        allowed_categories = REASON_CATEGORIES[normalized_reason]
+        if item["category"] not in allowed_categories:
+            return self._refund_refused(
+                "This refund reason is not allowed for this product category."
+            )
+
+        amount = item["qty"] * item["price"]
+        return {
+            "eligible": True,
+            "amount": amount,
+            "message": f"Eligible for a refund of Rs {amount}.",
+        }

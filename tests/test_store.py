@@ -170,3 +170,76 @@ def test_R6e_out_of_stock_is_false(store: Store) -> None:
     assert results[0]["sku"] == "F-104"
     assert results[0]["in_stock"] is False
     assert set(results[0]) == {"sku", "name", "category", "price", "in_stock"}
+
+
+# ---------------------------------------------------------------------------
+# R7 to R10: Refund validation
+# ---------------------------------------------------------------------------
+
+def test_R7a_delivered_order_may_qualify(store: Store) -> None:
+    result = store.check_refund("QB-1003", "E-401", "damaged")
+
+    assert result["eligible"] is True
+    assert result["amount"] == 6500
+    assert result["message"]
+
+
+def test_R7b_not_delivered_is_refused(store: Store) -> None:
+    result = store.check_refund("QB-1005", "G-202", "damaged")
+
+    assert result["eligible"] is False
+    assert result["amount"] == 0
+
+
+def test_R8a_sku_is_case_insensitive(store: Store) -> None:
+    result = store.check_refund("QB-1003", "e-401", "damaged")
+
+    assert result["eligible"] is True
+    assert result["amount"] == 6500
+
+
+def test_R8b_sku_not_in_order_is_refused(store: Store) -> None:
+    result = store.check_refund("QB-1003", "F-101", "damaged")
+
+    assert result["eligible"] is False
+    assert result["amount"] == 0
+
+
+def test_R9a_reason_spelling_is_normalised(store: Store) -> None:
+    spaced = store.check_refund("QB-1003", "E-401", "Wrong item")
+    dashed = store.check_refund("QB-1003", "E-401", "WRONG-ITEM")
+
+    assert spaced["eligible"] is True
+    assert spaced["amount"] == 6500
+    assert dashed["eligible"] is True
+    assert dashed["amount"] == 6500
+
+
+def test_R9b_unsupported_reason_is_refused(store: Store) -> None:
+    result = store.check_refund("QB-1003", "E-401", "because I said so")
+
+    assert result["eligible"] is False
+    assert result["amount"] == 0
+
+
+def test_R10a_fresh_expired_is_allowed(store: Store) -> None:
+    # QB-1001 was delivered on 2026-12-20 (day 1) and its milk is fresh.
+    result = store.check_refund("QB-1001", "F-102", "expired")
+
+    assert result["eligible"] is True
+    assert result["amount"] == 520
+
+
+def test_R10b_electronics_not_working_is_allowed(store: Store) -> None:
+    # QB-1013 was delivered on 2026-12-15 (day 6) and its steam iron is electronics.
+    result = store.check_refund("QB-1013", "E-402", "not_working")
+
+    assert result["eligible"] is True
+    assert result["amount"] == 8900
+
+
+def test_R10c_electronics_changed_mind_is_refused(store: Store) -> None:
+    result = store.check_refund("QB-1003", "E-401", "changed_mind")
+
+    assert result["eligible"] is False
+    assert result["amount"] == 0
