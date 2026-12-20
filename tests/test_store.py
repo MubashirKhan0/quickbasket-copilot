@@ -131,3 +131,42 @@ def test_R4a_note_pii_is_hidden(store: Store) -> None:
     assert order is not None
     assert order["note"] == "If I am not home, call my brother on [PHONE]."
     assert "0333-7654321" not in order["note"]
+
+
+# ---------------------------------------------------------------------------
+# R6: Product search
+# ---------------------------------------------------------------------------
+
+def test_R6a_product_search_is_case_insensitive(store: Store) -> None:
+    results = store.find_products("BANANA")
+
+    assert len(results) == 1
+    assert results[0]["sku"] == "F-101"
+    assert results[0]["name"] == "Bananas (1 dozen)"
+
+
+def test_R6b_partial_sku_search(store: Store) -> None:
+    results = store.find_products("f-10")
+
+    skus = [item["sku"] for item in results]
+    assert skus == ["F-101", "F-102", "F-103", "F-104", "F-105"]
+
+
+def test_R6c_empty_search_returns_empty_list(store: Store) -> None:
+    assert store.find_products("") == []
+    assert store.find_products("   ") == []
+
+
+def test_R6d_search_returns_at_most_five(store: Store) -> None:
+    results = store.find_products("F-10")
+
+    assert len(results) == 5
+
+
+def test_R6e_out_of_stock_is_false(store: Store) -> None:
+    results = store.find_products("Tomatoes")
+
+    assert len(results) == 1
+    assert results[0]["sku"] == "F-104"
+    assert results[0]["in_stock"] is False
+    assert set(results[0]) == {"sku", "name", "category", "price", "in_stock"}

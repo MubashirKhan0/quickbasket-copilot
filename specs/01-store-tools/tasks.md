@@ -7,7 +7,7 @@
 - [x] 1 (R5): Write failing tests for PII masking, add pytest pythonpath to `pyproject.toml`, then build `mask_pii` | Files: tests/test_store.py, copilot/safety.py, pyproject.toml | Done when: test_R5a to test_R5e pass (5 tests)
 - [x] 2 (R1): Write failing tests for order ID forms, then build `normalize_order_id` | Files: tests/test_store.py, copilot/store.py | Done when: test_R1a to test_R1d pass (4 tests)
 - [x] 3 (R2 to R4): Write failing tests for order lookup, masked phone and masked note, then build `Store` data loading and `Store.get_order` | Files: tests/test_store.py, copilot/store.py | Done when: test_R2a, test_R2b, test_R3a, test_R4a pass (4 tests)
-- [ ] 4 (R6): Write failing tests for product search, then build `Store.find_products` | Files: tests/test_store.py, copilot/store.py | Done when: test_R6a to test_R6e pass (5 tests)
+- [x] 4 (R6): Write failing tests for product search, then build `Store.find_products` | Files: tests/test_store.py, copilot/store.py | Done when: test_R6a to test_R6e pass (5 tests)
 - [ ] 5 (R7 to R10): Write failing tests for delivered check, SKU in order, reason spelling and category reason rules, then build the first part of `Store.check_refund` | Files: tests/test_store.py, copilot/store.py | Done when: test_R7a to test_R10c pass (9 tests)
 - [ ] 6 (R11 to R13): Write failing tests for the day limit, refund amount and already-refunded line, then complete `Store.check_refund` | Files: tests/test_store.py, copilot/store.py | Done when: test_R11a to test_R13a pass (6 tests)
 - [ ] 7 (R14): Write failing tests for issuing refunds, then build `Store.issue_refund` and `Store.list_refunds` | Files: tests/test_store.py, copilot/store.py | Done when: test_R14a to test_R14c pass (3 tests)

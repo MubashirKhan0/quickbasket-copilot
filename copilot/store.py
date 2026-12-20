@@ -140,3 +140,19 @@ class Store:
         if order is None:
             return None
         return copy.deepcopy(order)
+
+    def find_products(self, query: str) -> list[dict[str, Any]]:
+        if not isinstance(query, str):
+            return []
+
+        needle = query.strip().lower()
+        if not needle:
+            return []
+
+        results: list[dict[str, Any]] = []
+        for product in self._products:
+            if needle in product["name"].lower() or needle in product["sku"].lower():
+                results.append(copy.deepcopy(product))
+                if len(results) == 5:
+                    break
+        return results
