@@ -1,7 +1,7 @@
 # Spec: Store tools and privacy
 
 - Feature: 01 Store tools and privacy
-- Status: Checked
+- Status: Done
 
 ## 1. Goal
 
