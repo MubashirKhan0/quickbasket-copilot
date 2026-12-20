@@ -11,6 +11,17 @@ from copilot.config import store_today
 from copilot.safety import mask_pii
 
 ORDER_ID_PATTERN = re.compile(r"^#?\s*QB(?:\s*-\s*|\s*)?(\d{4})$", re.IGNORECASE)
+TICKET_CATEGORIES = frozenset(
+    {
+        "order_status",
+        "refund",
+        "delivery_problem",
+        "product_question",
+        "complaint",
+        "other",
+    }
+)
+TICKET_PRIORITIES = frozenset({"low", "normal", "high", "urgent"})
 REFUND_REASONS = frozenset(
     {"damaged", "wrong_item", "missing", "expired", "not_working", "changed_mind"}
 )
@@ -271,3 +282,46 @@ class Store:
 
     def list_refunds(self) -> list[dict[str, Any]]:
         return copy.deepcopy(self._refunds)
+
+    def create_ticket(
+        self,
+        summary: str,
+        category: str,
+        priority: str,
+        order_id: str | None = None,
+    ) -> dict[str, Any]:
+        if not isinstance(summary, str) or not summary.strip():
+            return {"ok": False, "error": "Summary is required."}
+        clean_summary = summary.strip()
+        if len(clean_summary) > 200:
+            return {"ok": False, "error": "Summary must be at most 200 characters."}
+
+        if not isinstance(category, str) or category.strip() not in TICKET_CATEGORIES:
+            return {"ok": False, "error": "Invalid ticket category."}
+
+        if not isinstance(priority, str) or priority.strip() not in TICKET_PRIORITIES:
+            return {"ok": False, "error": "Invalid ticket priority."}
+
+        linked_order_id: str | None = None
+        order_was_given = order_id is not None and not (
+            isinstance(order_id, str) and not order_id.strip()
+        )
+        if order_was_given:
+            normalized_id = normalize_order_id(order_id)
+            if normalized_id is None:
+                return {"ok": False, "error": "Invalid order ID."}
+            if normalized_id.upper() not in self._orders:
+                return {"ok": False, "error": "Order not found."}
+            linked_order_id = normalized_id
+
+        ticket_id = f"T-{len(self._tickets) + 1:04d}"
+        self._tickets.append(
+            {
+                "ticket_id": ticket_id,
+                "summary": clean_summary,
+                "category": category.strip(),
+                "priority": priority.strip(),
+                "order_id": linked_order_id,
+            }
+        )
+        return {"ok": True, "ticket_id": ticket_id}

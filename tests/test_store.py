@@ -345,3 +345,51 @@ def test_R14c_first_refund_number_is_RF_0001(store: Store) -> None:
     assert first["refund_id"] == "RF-0001"
     assert second["refund_id"] == "RF-0002"
     assert second["amount"] == 2350
+
+
+# ---------------------------------------------------------------------------
+# R15 to R16: Ticket validation
+# ---------------------------------------------------------------------------
+
+def test_R15a_valid_ticket_is_created(store: Store) -> None:
+    result = store.create_ticket(
+        "Order is still out for delivery",
+        "delivery_problem",
+        "high",
+        "qb 1005",
+    )
+
+    assert result == {"ok": True, "ticket_id": "T-0001"}
+
+
+def test_R15b_empty_summary_is_refused(store: Store) -> None:
+    assert store.create_ticket("", "other", "normal")["ok"] is False
+    assert store.create_ticket("   ", "other", "normal")["ok"] is False
+
+
+def test_R15c_summary_over_200_chars_is_refused(store: Store) -> None:
+    too_long = store.create_ticket("x" * 201, "other", "normal")
+    longest_ok = store.create_ticket("x" * 200, "other", "normal")
+
+    assert too_long["ok"] is False
+    assert longest_ok["ok"] is True
+
+
+def test_R15d_unknown_order_ticket_is_refused(store: Store) -> None:
+    unknown = store.create_ticket("Need help", "order_status", "normal", "QB-9999")
+    invalid = store.create_ticket("Need help", "order_status", "normal", "QB-12")
+
+    assert unknown["ok"] is False
+    assert invalid["ok"] is False
+
+
+def test_R16a_invalid_category_is_refused(store: Store) -> None:
+    result = store.create_ticket("Need help", "spam", "normal")
+
+    assert result["ok"] is False
+
+
+def test_R16b_invalid_priority_is_refused(store: Store) -> None:
+    result = store.create_ticket("Need help", "other", "critical")
+
+    assert result["ok"] is False
