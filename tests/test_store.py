@@ -243,3 +243,53 @@ def test_R10c_electronics_changed_mind_is_refused(store: Store) -> None:
 
     assert result["eligible"] is False
     assert result["amount"] == 0
+
+
+# ---------------------------------------------------------------------------
+# R11 to R12: Refund time limit and amount
+# ---------------------------------------------------------------------------
+
+def test_R11a_fresh_day_1_is_ok(store: Store) -> None:
+    # Delivered 2026-12-20, checked 2026-12-21 = day 1.
+    result = store.check_refund("QB-1001", "F-102", "damaged")
+
+    assert result["eligible"] is True
+    assert result["amount"] == 520
+
+
+def test_R11b_fresh_day_2_is_too_late() -> None:
+    # Fresh item delivered 2026-12-20, checked 2026-12-22 = day 2, over the 1-day limit.
+    later_store = Store(data_dir=DATA_DIR, today="2026-12-22")
+    result = later_store.check_refund("QB-1001", "F-102", "damaged")
+
+    assert result["eligible"] is False
+    assert result["amount"] == 0
+
+
+def test_R11c_non_fresh_day_7_is_ok(store: Store) -> None:
+    # QB-1003 delivered 2026-12-14, checked 2026-12-21 = day 7.
+    result = store.check_refund("QB-1003", "E-401", "damaged")
+
+    assert result["eligible"] is True
+    assert result["amount"] == 6500
+
+
+def test_R11d_non_fresh_day_8_is_too_late(store: Store) -> None:
+    # QB-1004 delivered 2026-12-13, checked 2026-12-21 = day 8.
+    result = store.check_refund("QB-1004", "H-301", "damaged")
+
+    assert result["eligible"] is False
+    assert result["amount"] == 0
+
+
+def test_R12a_refund_is_line_total_without_delivery_fee(store: Store) -> None:
+    result = store.check_refund("QB-1003", "E-401", "damaged")
+
+    assert result["eligible"] is True
+    assert result["amount"] == 6500
+
+    # QB-1001 has a Rs 150 delivery fee; only qty * price of the line is refunded.
+    with_fee = store.check_refund("QB-1001", "G-201", "changed_mind")
+    assert with_fee["eligible"] is True
+    assert with_fee["amount"] == 2350
+    assert with_fee["amount"] != 2350 + 150

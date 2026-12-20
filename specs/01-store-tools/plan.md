@@ -91,7 +91,7 @@ All tests are in `tests/test_store.py` and use `Store(data_dir=..., today="2026-
 | test_R11c_non_fresh_day_7_is_ok | R11-c | 6 |
 | test_R11d_non_fresh_day_8_is_too_late | R11-d | 6 |
 | test_R12a_refund_is_line_total_without_delivery_fee | R12-a | 6 |
-| test_R13a_already_refunded_line_is_refused | R13-a | 6 |
+| test_R13a_already_refunded_line_is_refused | R13-a | 7 |
 | test_R14a_issue_refund_rechecks_rules_and_records | R14-a | 7 |
 | test_R14b_refused_refund_uses_no_number | R14-b | 7 |
 | test_R14c_first_refund_number_is_RF_0001 | R14-c | 7 |

@@ -217,6 +217,13 @@ class Store:
                 "This refund reason is not allowed for this product category."
             )
 
+        days_since_delivery = (self._today_date - delivered_on).days
+        limit = 1 if item["category"] == "fresh" else 7
+        if days_since_delivery < 0 or days_since_delivery > limit:
+            return self._refund_refused(
+                f"This item is outside the {limit}-day refund window."
+            )
+
         amount = item["qty"] * item["price"]
         return {
             "eligible": True,
