@@ -224,9 +224,50 @@ class Store:
                 f"This item is outside the {limit}-day refund window."
             )
 
+        already_refunded = any(
+            refund["order_id"] == order["order_id"]
+            and refund["sku"].upper() == item["sku"].upper()
+            for refund in self._refunds
+        )
+        if already_refunded:
+            return self._refund_refused("This item has already been refunded.")
+
         amount = item["qty"] * item["price"]
         return {
             "eligible": True,
             "amount": amount,
             "message": f"Eligible for a refund of Rs {amount}.",
         }
+
+    def issue_refund(self, order_id: str, sku: str, reason: str) -> dict[str, Any]:
+        check = self.check_refund(order_id, sku, reason)
+        if not check["eligible"]:
+            return {"ok": False, "error": check["message"]}
+
+        normalized_id = normalize_order_id(order_id)
+        if normalized_id is None:
+            return {"ok": False, "error": "Order not found."}
+
+        order = self._orders[normalized_id.upper()]
+        wanted_sku = sku.strip().upper()
+        item = next(
+            line for line in order["items"] if line["sku"].upper() == wanted_sku
+        )
+        normalized_reason = normalize_refund_reason(reason)
+        if normalized_reason is None:
+            return {"ok": False, "error": "This refund reason is not allowed."}
+
+        refund_id = f"RF-{len(self._refunds) + 1:04d}"
+        self._refunds.append(
+            {
+                "refund_id": refund_id,
+                "order_id": order["order_id"],
+                "sku": item["sku"],
+                "reason": normalized_reason,
+                "amount": check["amount"],
+            }
+        )
+        return {"ok": True, "refund_id": refund_id, "amount": check["amount"]}
+
+    def list_refunds(self) -> list[dict[str, Any]]:
+        return copy.deepcopy(self._refunds)

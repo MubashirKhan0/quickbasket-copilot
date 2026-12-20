@@ -293,3 +293,55 @@ def test_R12a_refund_is_line_total_without_delivery_fee(store: Store) -> None:
     assert with_fee["eligible"] is True
     assert with_fee["amount"] == 2350
     assert with_fee["amount"] != 2350 + 150
+
+
+# ---------------------------------------------------------------------------
+# R13 to R14: Issuing refunds
+# ---------------------------------------------------------------------------
+
+def test_R13a_already_refunded_line_is_refused(store: Store) -> None:
+    first = store.issue_refund("QB-1003", "E-401", "damaged")
+    assert first["ok"] is True
+
+    second_check = store.check_refund("QB-1003", "E-401", "damaged")
+    second_issue = store.issue_refund("QB-1003", "E-401", "damaged")
+
+    assert second_check["eligible"] is False
+    assert second_check["amount"] == 0
+    assert second_issue["ok"] is False
+
+
+def test_R14a_issue_refund_rechecks_rules_and_records(store: Store) -> None:
+    result = store.issue_refund("QB-1003", "E-401", "damaged")
+
+    assert result == {"ok": True, "refund_id": "RF-0001", "amount": 6500}
+    assert store.list_refunds() == [
+        {
+            "refund_id": "RF-0001",
+            "order_id": "QB-1003",
+            "sku": "E-401",
+            "reason": "damaged",
+            "amount": 6500,
+        }
+    ]
+
+
+def test_R14b_refused_refund_uses_no_number(store: Store) -> None:
+    refused = store.issue_refund("QB-1005", "G-202", "damaged")
+
+    assert refused["ok"] is False
+    assert refused["error"]
+    assert store.list_refunds() == []
+
+    first_real = store.issue_refund("QB-1003", "E-401", "damaged")
+    assert first_real["ok"] is True
+    assert first_real["refund_id"] == "RF-0001"
+
+
+def test_R14c_first_refund_number_is_RF_0001(store: Store) -> None:
+    first = store.issue_refund("QB-1003", "E-401", "damaged")
+    second = store.issue_refund("QB-1001", "G-201", "changed_mind")
+
+    assert first["refund_id"] == "RF-0001"
+    assert second["refund_id"] == "RF-0002"
+    assert second["amount"] == 2350
