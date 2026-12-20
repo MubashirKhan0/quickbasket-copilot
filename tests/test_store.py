@@ -393,3 +393,55 @@ def test_R16b_invalid_priority_is_refused(store: Store) -> None:
     result = store.create_ticket("Need help", "other", "critical")
 
     assert result["ok"] is False
+
+
+# ---------------------------------------------------------------------------
+# R17 to R18: Ticket numbering and store isolation
+# ---------------------------------------------------------------------------
+
+def test_R17a_first_ticket_number_is_T_0001(store: Store) -> None:
+    first = store.create_ticket("First issue", "other", "low")
+    second = store.create_ticket("Second issue", "complaint", "urgent")
+
+    assert first["ticket_id"] == "T-0001"
+    assert second["ticket_id"] == "T-0002"
+    assert store.list_tickets() == [
+        {
+            "ticket_id": "T-0001",
+            "summary": "First issue",
+            "category": "other",
+            "priority": "low",
+            "order_id": None,
+        },
+        {
+            "ticket_id": "T-0002",
+            "summary": "Second issue",
+            "category": "complaint",
+            "priority": "urgent",
+            "order_id": None,
+        },
+    ]
+
+
+def test_R18a_new_store_starts_empty(store: Store) -> None:
+    assert store.list_tickets() == []
+    assert store.list_refunds() == []
+
+
+def test_R18b_stores_do_not_share_records() -> None:
+    store_a = Store(data_dir=DATA_DIR, today=TODAY)
+    store_b = Store(data_dir=DATA_DIR, today=TODAY)
+
+    assert store_a.issue_refund("QB-1003", "E-401", "damaged")["ok"] is True
+    assert store_a.create_ticket("Only in A", "other", "normal")["ok"] is True
+
+    assert store_b.list_refunds() == []
+    assert store_b.list_tickets() == []
+
+    assert store_b.create_ticket("Only in B", "other", "normal")["ticket_id"] == "T-0001"
+    assert store_b.issue_refund("QB-1001", "G-201", "changed_mind")["refund_id"] == "RF-0001"
+
+    assert len(store_a.list_tickets()) == 1
+    assert store_a.list_tickets()[0]["summary"] == "Only in A"
+    assert len(store_a.list_refunds()) == 1
+    assert store_a.list_refunds()[0]["order_id"] == "QB-1003"

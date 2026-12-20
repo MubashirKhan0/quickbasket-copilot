@@ -325,3 +325,6 @@ class Store:
             }
         )
         return {"ok": True, "ticket_id": ticket_id}
+
+    def list_tickets(self) -> list[dict[str, Any]]:
+        return copy.deepcopy(self._tickets)
