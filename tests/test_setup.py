@@ -1,8 +1,15 @@
+import json
+from pathlib import Path
+
+import pytest
 from langchain.agents import create_agent
 from langchain.tools import tool
 from langchain_core.messages import HumanMessage
 from pydantic import BaseModel
 
+import copilot.config as config_module
+from copilot.config import get_model, store_today
+from copilot.store import Store
 from tests.fakes import FakeChatModel
 
 
@@ -69,3 +76,174 @@ def test_S6c_fake_model_returns_scripted_structured_output() -> None:
     result = structured.invoke("Give me a sample")
 
     assert result == expected
+
+
+# ---------------------------------------------------------------------------
+# S7: Setup checks
+# ---------------------------------------------------------------------------
+
+def test_S7a_supplied_data_loads_25_orders_and_20_products() -> None:
+    data_dir = Path(__file__).resolve().parent.parent / "data"
+    orders = json.loads((data_dir / "orders.json").read_text(encoding="utf-8"))
+    products = json.loads((data_dir / "products.json").read_text(encoding="utf-8"))
+
+    assert len(orders) == 25
+    assert len(products) == 20
+
+    store = Store(data_dir=data_dir, today="2026-12-21")
+    assert store.get_order("QB-1001") is not None
+    assert store.find_products("banana")
+
+
+def test_S7b_fake_model_runs_real_store_tool_in_agent() -> None:
+    store = Store(today="2026-12-21")
+
+    @tool
+    def lookup_order(order_id: str) -> str:
+        """Look up one QuickBasket order by its order ID."""
+        order = store.get_order(order_id)
+        if order is None:
+            return json.dumps({"found": False, "message": "Order not found."})
+        return json.dumps(order, ensure_ascii=False)
+
+    model = FakeChatModel(
+        [
+            {"tool_call": {"name": "lookup_order", "args": {"order_id": "QB-1001"}}},
+            "Order QB-1001 was delivered.",
+        ]
+    )
+    agent = create_agent(model=model, tools=[lookup_order])
+
+    result = agent.invoke(
+        {"messages": [{"role": "user", "content": "Where is QB-1001?"}]}
+    )
+
+    assert result["messages"][-1].content == "Order QB-1001 was delivered."
+    tool_messages = [m for m in model.received_messages[1] if m.type == "tool"]
+    assert len(tool_messages) == 1
+    payload = json.loads(tool_messages[0].content)
+    assert payload["order_id"] == "QB-1001"
+    assert payload["status"] == "delivered"
+
+
+def test_S7c_settings_are_read_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STORE_TODAY", "2026-12-21")
+    assert store_today() == "2026-12-21"
+
+    monkeypatch.delenv("STORE_TODAY", raising=False)
+    with pytest.raises(RuntimeError, match="STORE_TODAY"):
+        store_today()
+
+    captured: dict[str, object] = {}
+
+    class DummyModel:
+        def __init__(self, **kwargs: object) -> None:
+            captured.update(kwargs)
+
+    def fake_chat_groq(**kwargs: object) -> DummyModel:
+        captured.clear()
+        captured.update(kwargs)
+        return DummyModel(**kwargs)
+
+    monkeypatch.setenv("MODEL", "groq:openai/gpt-oss-20b")
+    monkeypatch.setenv("GROQ_API_KEY", "test-groq-key")
+    monkeypatch.setenv("REQUESTS_PER_MINUTE", "12")
+    monkeypatch.setattr(config_module, "ChatGroq", fake_chat_groq)
+
+    model = get_model()
+    assert isinstance(model, DummyModel)
+    assert captured["model"] == "openai/gpt-oss-20b"
+    assert captured["api_key"] == "test-groq-key"
+    assert "temperature" not in captured
+
+
+# ---------------------------------------------------------------------------
+# R29, R40: provider/model/key settings and safe configuration errors
+# ---------------------------------------------------------------------------
+
+def test_R29b_settings_supply_provider_model_and_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MODEL", "groq:llama-3.3-70b-versatile")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk-test-value")
+    monkeypatch.setenv("REQUESTS_PER_MINUTE", "6")
+    groq_calls: list[dict[str, object]] = []
+
+    def fake_groq(**kwargs: object) -> object:
+        groq_calls.append(dict(kwargs))
+        return "groq-model"
+
+    monkeypatch.setattr(config_module, "ChatGroq", fake_groq)
+    assert get_model() == "groq-model"
+    assert groq_calls[0]["model"] == "llama-3.3-70b-versatile"
+    assert groq_calls[0]["api_key"] == "gsk-test-value"
+
+    monkeypatch.setenv("MODEL", "google_genai:gemini-3.1-flash-lite")
+    monkeypatch.setenv("GOOGLE_API_KEY", "google-test-value")
+    google_calls: list[dict[str, object]] = []
+
+    def fake_init_chat_model(*args: object, **kwargs: object) -> object:
+        google_calls.append({"args": args, **kwargs})
+        return "google-model"
+
+    monkeypatch.setattr(config_module, "init_chat_model", fake_init_chat_model)
+    assert get_model() == "google-model"
+    assert google_calls[0]["args"][0] == "gemini-3.1-flash-lite"
+    assert google_calls[0]["model_provider"] == "google_genai"
+    assert google_calls[0]["api_key"] == "google-test-value"
+
+
+def test_R29c_missing_model_setting_raises_clear_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MODEL", raising=False)
+    with pytest.raises(RuntimeError, match="MODEL"):
+        get_model()
+
+    monkeypatch.setenv("MODEL", "   ")
+    with pytest.raises(RuntimeError, match="MODEL"):
+        get_model()
+
+
+def test_R40a_config_errors_name_setting_without_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    secret = "gsk-super-secret-value-123"
+
+    monkeypatch.setenv("MODEL", "groq:openai/gpt-oss-20b")
+    monkeypatch.setenv("GROQ_API_KEY", secret)
+    monkeypatch.setenv("REQUESTS_PER_MINUTE", "not-a-number")
+    with pytest.raises(RuntimeError) as bad_rate:
+        get_model()
+    assert "REQUESTS_PER_MINUTE" in str(bad_rate.value)
+    assert secret not in str(bad_rate.value)
+
+    monkeypatch.setenv("REQUESTS_PER_MINUTE", "0")
+    with pytest.raises(RuntimeError) as zero_rate:
+        get_model()
+    assert "REQUESTS_PER_MINUTE" in str(zero_rate.value)
+
+    monkeypatch.setenv("REQUESTS_PER_MINUTE", "6")
+    monkeypatch.setenv("MODEL", "unknown_provider:some-model")
+    with pytest.raises(RuntimeError) as bad_provider:
+        get_model()
+    assert "MODEL" in str(bad_provider.value)
+    assert secret not in str(bad_provider.value)
+
+    monkeypatch.setenv("MODEL", "groq:")
+    with pytest.raises(RuntimeError) as bad_model_name:
+        get_model()
+    assert "MODEL" in str(bad_model_name.value)
+    assert secret not in str(bad_model_name.value)
+
+    monkeypatch.setenv("MODEL", "just-a-model-without-provider")
+    with pytest.raises(RuntimeError) as no_provider:
+        get_model()
+    assert "MODEL" in str(no_provider.value)
+    assert secret not in str(no_provider.value)
+
+    monkeypatch.setenv("MODEL", "groq:openai/gpt-oss-20b")
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    with pytest.raises(RuntimeError) as missing_key:
+        get_model()
+    assert "GROQ_API_KEY" in str(missing_key.value)
+
+    monkeypatch.setenv("MODEL", "google_genai:gemini-3.1-flash-lite")
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    with pytest.raises(RuntimeError) as missing_google_key:
+        get_model()
+    assert "GOOGLE_API_KEY" in str(missing_google_key.value)
