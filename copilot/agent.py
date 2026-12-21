@@ -1,0 +1,309 @@
+import json
+from pathlib import Path
+from typing import Any
+
+from langchain.agents import create_agent
+from langchain.tools import ToolRuntime, tool
+from langgraph.checkpoint.memory import InMemorySaver
+
+from copilot.store import (
+    REFUND_REASONS,
+    TICKET_CATEGORIES,
+    TICKET_PRIORITIES,
+    Store,
+    normalize_order_id,
+    normalize_refund_reason,
+)
+
+TOOL_NAMES = [
+    "get_order",
+    "find_products",
+    "check_refund",
+    "issue_refund",
+    "create_ticket",
+]
+
+POLICIES_PATH = Path(__file__).resolve().parent.parent / "data" / "policies.md"
+POLICIES_TEXT = POLICIES_PATH.read_text(encoding="utf-8").strip()
+
+SYSTEM_PROMPT = f"""You are the QuickBasket Support Copilot. You work for QuickBasket support staff.
+This is a staff-operated workflow: the staff member gives you the customer's question or context,
+and you prepare a reply for the staff member. You do not message customers directly.
+
+Use tools for every order, product and refund fact. Never invent order details, prices,
+stock status, delivery dates or refund rules. If a tool says an order or product is not found,
+say so clearly instead of guessing.
+
+Check refund eligibility with check_refund before promising a refund. Call issue_refund only
+after check_refund has confirmed the same item line is eligible and the amount is known. Never
+promise money or claim a refund was issued unless the issue_refund tool result confirms success.
+If a tool says a refund is blocked or refused, tell staff it could not be issued.
+
+Reply in the customer's language: English, Urdu or Roman Urdu. Be polite and clear. Talk only
+about QuickBasket orders, products, delivery and refunds; politely refuse unrelated topics.
+Create a support ticket with create_ticket when the problem cannot be solved in chat, and give
+staff the ticket number only when the tool confirms it. If create_ticket fails, apologise clearly,
+tell staff that ticket creation failed, do not invent a ticket number and offer to continue helping.
+If any other tool fails with an error, apologise, offer a ticket and continue helping.
+
+QuickBasket store policies:
+{POLICIES_TEXT}
+"""
+
+
+def _json(payload: Any) -> str:
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def _validation_error(message: str) -> str:
+    return _json({"ok": False, "error": message})
+
+
+def _required_text(value: Any, field_name: str) -> tuple[str | None, str | None]:
+    if not isinstance(value, str) or not value.strip():
+        return None, f"Invalid {field_name}: {field_name} is required and must be non-empty text."
+    return value.strip(), None
+
+
+def _thread_id_from_runtime(runtime: ToolRuntime) -> str:
+    config = getattr(runtime, "config", None) or {}
+    configurable = config.get("configurable") or {}
+    thread_id = configurable.get("thread_id")
+    if thread_id is None:
+        execution_info = getattr(runtime, "execution_info", None)
+        thread_id = getattr(execution_info, "thread_id", None)
+    return str(thread_id) if thread_id else ""
+
+
+def _make_tools(
+    store: Store,
+    eligible_checks: dict[tuple[str, str, str, str], int],
+) -> list[Any]:
+    @tool
+    def get_order(order_id: str, runtime: ToolRuntime) -> str:
+        """Look up one QuickBasket order by its order ID.
+
+        Use this when staff ask about an order's status, items, delivery dates, customer
+        details or note. order_id is the order reference, for example QB-1001; accepted
+        spellings such as #QB-1001 or QB 1001 are normalised. Returns the order with
+        personal data masked, or a not-found result.
+        """
+        clean_order_id, error = _required_text(order_id, "order_id")
+        if error is not None:
+            return _validation_error(error)
+        assert clean_order_id is not None
+        normalized = normalize_order_id(clean_order_id)
+        if normalized is None:
+            return _validation_error(
+                "Invalid order_id: use a valid order ID such as QB-1001."
+            )
+
+        order = store.get_order(normalized)
+        if order is None:
+            return _json({"found": False, "message": f"Order {normalized} not found."})
+        return _json({"ok": True, "found": True, **order})
+
+    @tool
+    def find_products(query: str, runtime: ToolRuntime) -> str:
+        """Search QuickBasket products by name or SKU.
+
+        Use this when staff ask whether a product is available, its price or its stock
+        status. query is a non-empty search phrase such as banana or F-101. Returns a
+        JSON list of up to five matching products with sku, name, category, price and
+        in_stock.
+        """
+        clean_query, error = _required_text(query, "query")
+        if error is not None:
+            return _validation_error(error)
+        assert clean_query is not None
+        return _json(store.find_products(clean_query))
+
+    @tool
+    def check_refund(order_id: str, sku: str, reason: str, runtime: ToolRuntime) -> str:
+        """Check whether one item line of a delivered order can be refunded.
+
+        Use this before promising any refund or calling issue_refund. order_id is the
+        order reference such as QB-1003. sku is the product code on that order such as
+        E-401. reason is one of damaged, wrong_item, missing, expired, not_working or
+        changed_mind. Returns eligible, amount in rupees and a message.
+        """
+        clean_order_id, error = _required_text(order_id, "order_id")
+        if error is not None:
+            return _validation_error(error)
+        clean_sku, error = _required_text(sku, "sku")
+        if error is not None:
+            return _validation_error(error)
+        clean_reason, error = _required_text(reason, "reason")
+        if error is not None:
+            return _validation_error(error)
+        assert clean_order_id is not None and clean_sku is not None and clean_reason is not None
+
+        normalized = normalize_order_id(clean_order_id)
+        if normalized is None:
+            return _validation_error(
+                "Invalid order_id: use a valid order ID such as QB-1003."
+            )
+        canonical_reason = normalize_refund_reason(clean_reason)
+        if canonical_reason is None:
+            allowed = ", ".join(sorted(REFUND_REASONS))
+            return _validation_error(
+                f"Invalid reason: allowed refund reasons are {allowed}."
+            )
+
+        result = store.check_refund(normalized, clean_sku, canonical_reason)
+        if result.get("eligible") is True:
+            key = (
+                _thread_id_from_runtime(runtime),
+                normalized,
+                clean_sku.upper(),
+                canonical_reason,
+            )
+            eligible_checks[key] = int(result.get("amount", 0))
+        return _json(result)
+
+    @tool
+    def issue_refund(order_id: str, sku: str, reason: str, runtime: ToolRuntime) -> str:
+        """Issue a refund for one eligible item line of a delivered order.
+
+        Use this only after check_refund has confirmed the same order_id, sku and reason
+        are eligible and the amount is known. order_id is the order reference such as
+        QB-1003, sku is the item code such as E-401, and reason is one of damaged,
+        wrong_item, missing, expired, not_working or changed_mind. Returns the refund
+        number and amount, or an error.
+        """
+        clean_order_id, error = _required_text(order_id, "order_id")
+        if error is not None:
+            return _validation_error(error)
+        clean_sku, error = _required_text(sku, "sku")
+        if error is not None:
+            return _validation_error(error)
+        clean_reason, error = _required_text(reason, "reason")
+        if error is not None:
+            return _validation_error(error)
+        assert clean_order_id is not None and clean_sku is not None and clean_reason is not None
+
+        normalized = normalize_order_id(clean_order_id)
+        if normalized is None:
+            return _validation_error(
+                "Invalid order_id: use a valid order ID such as QB-1003."
+            )
+        canonical_reason = normalize_refund_reason(clean_reason)
+        if canonical_reason is None:
+            allowed = ", ".join(sorted(REFUND_REASONS))
+            return _validation_error(
+                f"Invalid reason: allowed refund reasons are {allowed}."
+            )
+
+        key = (
+            _thread_id_from_runtime(runtime),
+            normalized,
+            clean_sku.upper(),
+            canonical_reason,
+        )
+        if key not in eligible_checks:
+            return _json(
+                {
+                    "ok": False,
+                    "error": (
+                        "Refund blocked: call check_refund first and confirm this "
+                        "item is eligible before issuing a refund."
+                    ),
+                }
+            )
+
+        result = store.issue_refund(normalized, clean_sku, canonical_reason)
+        if result.get("ok") is True:
+            eligible_checks.pop(key, None)
+        return _json(result)
+
+    @tool
+    def create_ticket(
+        summary: str,
+        category: str,
+        priority: str,
+        runtime: ToolRuntime,
+        order_id: str | None = None,
+    ) -> str:
+        """Create a QuickBasket support ticket when chat cannot solve the problem.
+
+        Use this when the issue needs staff follow-up, such as a cancellation request or an
+        unresolved complaint. summary is a short one-line description (at most 200
+        characters). category is one of order_status, refund, delivery_problem,
+        product_question, complaint or other. priority is one of low, normal, high or
+        urgent. order_id is optional and, when given, must be a valid order ID such as
+        QB-1001. Returns the ticket number, or an error.
+        """
+        clean_summary, error = _required_text(summary, "summary")
+        if error is not None:
+            return _validation_error(error)
+        clean_category, error = _required_text(category, "category")
+        if error is not None:
+            return _validation_error(error)
+        clean_priority, error = _required_text(priority, "priority")
+        if error is not None:
+            return _validation_error(error)
+        assert clean_summary is not None and clean_category is not None and clean_priority is not None
+
+        if len(clean_summary) > 200:
+            return _validation_error(
+                "Invalid summary: summary must be at most 200 characters."
+            )
+        if clean_category not in TICKET_CATEGORIES:
+            allowed = ", ".join(sorted(TICKET_CATEGORIES))
+            return _validation_error(
+                f"Invalid category: allowed categories are {allowed}."
+            )
+        if clean_priority not in TICKET_PRIORITIES:
+            allowed = ", ".join(sorted(TICKET_PRIORITIES))
+            return _validation_error(
+                f"Invalid priority: allowed priorities are {allowed}."
+            )
+
+        linked_order_id: str | None = None
+        if order_id is not None:
+            if not isinstance(order_id, str):
+                return _validation_error(
+                    "Invalid order_id: use a valid order ID such as QB-1001."
+                )
+            if order_id.strip():
+                normalized = normalize_order_id(order_id)
+                if normalized is None:
+                    return _validation_error(
+                        "Invalid order_id: use a valid order ID such as QB-1001."
+                    )
+                linked_order_id = normalized
+
+        result = store.create_ticket(
+            clean_summary,
+            clean_category,
+            clean_priority,
+            order_id=linked_order_id,
+        )
+        return _json(result)
+
+    return [get_order, find_products, check_refund, issue_refund, create_ticket]
+
+
+def build_agent(
+    model: Any,
+    store: Store,
+    checkpointer: Any = None,
+    log_path: str | Path = "logs/copilot.jsonl",
+) -> Any:
+    """Build the QuickBasket support agent with its five tools and instructions."""
+    eligible_checks: dict[tuple[str, str, str, str], int] = {}
+    tools = _make_tools(store, eligible_checks)
+
+    if checkpointer is None:
+        checkpointer = InMemorySaver()
+
+    agent = create_agent(
+        model=model,
+        tools=tools,
+        system_prompt=SYSTEM_PROMPT,
+        checkpointer=checkpointer,
+    )
+    agent.tools = tools
+    agent.tools_by_name = {tool_item.name: tool_item for tool_item in tools}
+    agent.system_prompt = SYSTEM_PROMPT
+    return agent
