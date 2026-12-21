@@ -6,6 +6,7 @@ from typing import Any
 from langchain.agents import create_agent
 from langchain.agents.middleware import AgentMiddleware, ToolCallRequest
 from langchain.tools import ToolRuntime, tool
+from langchain_core.messages import ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
 from copilot.logs import safe_log_event
@@ -155,7 +156,49 @@ class AgentRuntimeMiddleware(AgentMiddleware):
         args = tool_call.get("args") or {}
         thread_id = _thread_id_from_runtime(request.runtime)
         started = time.perf_counter()
-        result = handler(request)
+
+        try:
+            result = handler(request)
+        except Exception as exc:
+            elapsed_ms = max(0, int(round((time.perf_counter() - started) * 1000)))
+            error_type = type(exc).__name__
+            if tool_name == "create_ticket":
+                failure_message = (
+                    "Ticket creation failed: the support ticket could not be created. "
+                    "Apologise to staff, clearly say that ticket creation failed, do not "
+                    "invent a ticket number and continue helping with other questions."
+                )
+            else:
+                failure_message = (
+                    f"Tool {tool_name} failed unexpectedly ({error_type}). Apologise to "
+                    "staff, offer to create a support ticket and continue helping. Do not "
+                    "invent order, product or refund details."
+                )
+            safe_log_event(
+                self.log_path,
+                "tool_call",
+                thread_id=thread_id,
+                tool=tool_name,
+                args=args,
+                ok=False,
+                ms=elapsed_ms,
+            )
+            safe_log_event(
+                self.log_path,
+                "error",
+                thread_id=thread_id,
+                where=f"tool:{tool_name}",
+                error=f"{error_type}: tool failed unexpectedly",
+            )
+            return ToolMessage(
+                content=json.dumps(
+                    {"ok": False, "error": failure_message}, ensure_ascii=False
+                ),
+                tool_call_id=str(tool_call.get("id") or f"call_{tool_name}"),
+                name=tool_name,
+                status="error",
+            )
+
         elapsed_ms = max(0, int(round((time.perf_counter() - started) * 1000)))
         safe_log_event(
             self.log_path,
