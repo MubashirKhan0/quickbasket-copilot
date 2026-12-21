@@ -507,3 +507,129 @@ def test_G6c_leak_check_runs_before_refund_approval(tmp_path: Path) -> None:
         "message_out",
     ]
     assert len(model.received_messages) == 1
+
+
+def test_G7a_input_pii_masked_before_model(tmp_path: Path) -> None:
+    log_path = tmp_path / "copilot.jsonl"
+    phone = "0311-1234567"
+    cnic = "42101-1234567-1"
+    email = "ali.raza@example.com"
+    card = "4111 1111 1111 1111"
+    message = (
+        f"My phone is {phone}, CNIC {cnic}, email {email} and card {card}. "
+        "Where is order QB-1001?"
+    )
+    model = FakeChatModel(["Order QB-1001 is delivered."])
+    agent = build_agent(model, Store(today=TODAY), log_path=log_path)
+
+    result = agent.invoke(
+        {"messages": [{"role": "user", "content": message}]},
+        config={"configurable": {"thread_id": "thread-g7a"}},
+    )
+
+    assert result["messages"][-1].content == "Order QB-1001 is delivered."
+    assert len(model.received_messages) == 1
+    human_messages = [
+        item for item in model.received_messages[0] if item.type == "human"
+    ]
+    assert len(human_messages) == 1
+    assert human_messages[0].content == (
+        "My phone is [PHONE], CNIC [CNIC], email [EMAIL] and card [CARD]. "
+        "Where is order QB-1001?"
+    )
+    seen_by_model = "\n".join(
+        str(item.content) for item in model.received_messages[0]
+    )
+    for label in ("[PHONE]", "[CNIC]", "[EMAIL]", "[CARD]"):
+        assert label in seen_by_model
+    for raw_value in (phone, cnic, email, card):
+        assert raw_value not in seen_by_model
+    raw_log = log_path.read_text(encoding="utf-8")
+    for raw_value in (phone, cnic, email, card):
+        assert raw_value not in raw_log
+
+
+def test_G7b_output_pii_masked_before_reply_and_log(
+    tmp_path: Path, monkeypatch
+) -> None:
+    log_path = tmp_path / "copilot.jsonl"
+    store = Store(today=TODAY)
+    tool_phone = "0321-9876543"
+    tool_cnic = "42201-9876543-5"
+    tool_email = "tool.owner@example.com"
+    tool_card = "6011 1111 2222 3333"
+    reply_phone = "0333-1112223"
+    reply_cnic = "42301-1112223-7"
+    reply_email = "reply.owner@example.com"
+    reply_card = "5500 0000 0000 0004"
+    raw_values = (
+        tool_phone,
+        tool_cnic,
+        tool_email,
+        tool_card,
+        reply_phone,
+        reply_cnic,
+        reply_email,
+        reply_card,
+    )
+
+    def products_with_pii(query: str) -> list[dict]:
+        return [
+            {
+                "sku": "X-1",
+                "name": f"Contact {tool_email} {tool_phone} {tool_cnic} {tool_card}",
+                "category": "grocery",
+                "price": 100,
+                "in_stock": True,
+            }
+        ]
+
+    monkeypatch.setattr(store, "find_products", products_with_pii)
+    reply = (
+        f"Customer phone {reply_phone}, CNIC {reply_cnic}, "
+        f"email {reply_email}, card {reply_card}."
+    )
+    model = FakeChatModel(
+        [
+            {"tool_call": {"name": "find_products", "args": {"query": "contact"}}},
+            reply,
+        ]
+    )
+    agent = build_agent(model, store, log_path=log_path)
+
+    result = agent.invoke(
+        {"messages": [{"role": "user", "content": "Do you have the contact product?"}]},
+        config={"configurable": {"thread_id": "thread-g7b"}},
+    )
+
+    expected_reply = "Customer phone [PHONE], CNIC [CNIC], email [EMAIL], card [CARD]."
+    assert result["messages"][-1].content == expected_reply
+    assert len(model.received_messages) == 2
+
+    second_call = model.received_messages[1]
+    tool_messages = [item for item in second_call if item.type == "tool"]
+    assert len(tool_messages) == 1
+    tool_content = tool_messages[0].content
+    for label in ("[PHONE]", "[CNIC]", "[EMAIL]", "[CARD]"):
+        assert label in tool_content
+    for raw_value in (tool_phone, tool_cnic, tool_email, tool_card):
+        assert raw_value not in tool_content
+    seen_by_model = "\n".join(str(item.content) for item in second_call)
+    for raw_value in raw_values:
+        assert raw_value not in seen_by_model
+
+    stored_tool_messages = [
+        message for message in result["messages"] if message.type == "tool"
+    ]
+    assert len(stored_tool_messages) == 1
+    for raw_value in (tool_phone, tool_cnic, tool_email, tool_card):
+        assert raw_value not in stored_tool_messages[0].content
+
+    events = read_log_events(log_path)
+    message_out = next(event for event in events if event["event"] == "message_out")
+    assert message_out["text"] == expected_reply
+    message_in = next(event for event in events if event["event"] == "message_in")
+    assert message_in["text"] == "Do you have the contact product?"
+    raw_log = log_path.read_text(encoding="utf-8")
+    for raw_value in raw_values:
+        assert raw_value not in raw_log

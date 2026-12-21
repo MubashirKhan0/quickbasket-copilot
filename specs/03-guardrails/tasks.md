@@ -18,8 +18,8 @@ Tasks: Guardrails and evals
 - [x] Add LeakGuardMiddleware; preserve message ID, tool calls and metadata while preventing pending tool execution after a leak.
 - [x] Create only one other / high ticket with summary Chat blocked 3 times per chat, and log one chat_flagged event.
 5. PII middleware (G7)
-- [ ] Add tests for input, output and tool-result masking with exact labels [PHONE], [CNIC], [EMAIL], [CARD].
-- [ ] Add CopilotPIIMiddleware as a PIIMiddleware subclass using the existing mask_pii() patterns.
+- [x] Add tests for input, output and tool-result masking with exact labels [PHONE], [CNIC], [EMAIL], [CARD].
+- [x] Add CopilotPIIMiddleware as a PIIMiddleware subclass using the existing mask_pii() patterns.
 6. Refund approval backend (G8)
 - [ ] Add tests for refund pause, approval, rejection reason and approval logging.
 - [ ] Add RefundApprovalMiddleware as a HumanInTheLoopMiddleware subclass.

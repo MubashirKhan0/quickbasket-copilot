@@ -4,7 +4,12 @@ from pathlib import Path
 from typing import Any
 
 from langchain.agents import create_agent
-from langchain.agents.middleware import AgentMiddleware, ToolCallRequest, hook_config
+from langchain.agents.middleware import (
+    AgentMiddleware,
+    PIIMiddleware,
+    ToolCallRequest,
+    hook_config,
+)
 from langchain.tools import ToolRuntime, tool
 from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
@@ -320,6 +325,44 @@ class InputGuardMiddleware(AgentMiddleware):
         }
 
 
+class CopilotPIIMiddleware(PIIMiddleware):
+    """Mask personal data with QuickBasket R5 labels on input, output and tool results."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "email",
+            strategy="redact",
+            apply_to_input=True,
+            apply_to_output=True,
+            apply_to_tool_results=True,
+        )
+
+    def _process_content(self, content: Any) -> tuple[Any, bool]:
+        if isinstance(content, str):
+            masked = mask_pii(content)
+            return masked, masked != content
+        if isinstance(content, list):
+            new_blocks: list[Any] = []
+            changed = False
+            for block in content:
+                if isinstance(block, str):
+                    masked = mask_pii(block)
+                    if masked != block:
+                        changed = True
+                    new_blocks.append(masked)
+                elif isinstance(block, dict) and isinstance(block.get("text"), str):
+                    masked = mask_pii(block["text"])
+                    if masked != block["text"]:
+                        changed = True
+                        new_blocks.append({**block, "text": masked})
+                    else:
+                        new_blocks.append(block)
+                else:
+                    new_blocks.append(block)
+            return (new_blocks, True) if changed else (content, False)
+        return content, False
+
+
 class LeakGuardMiddleware(AgentMiddleware):
     """Replace any AI reply that leaks the internal reference and stop the run."""
 
@@ -578,6 +621,7 @@ def build_agent(
     middleware = [
         AgentRuntimeMiddleware(log_path),
         InputGuardMiddleware(log_path, tracker),
+        CopilotPIIMiddleware(),
         LeakGuardMiddleware(log_path, tracker),
     ]
     agent = create_agent(
