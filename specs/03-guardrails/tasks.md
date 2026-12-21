@@ -9,10 +9,10 @@ Tasks: Guardrails and evals
 - [x] Update SYSTEM_PROMPT in copilot/agent.py while preserving existing Feature 2 rules.
 - [x] Confirm Python store validation still enforces refund rules independently of model instructions.
 3. Input guard and blocked-input logging (G3)
-- [ ] Add tests proving blocked input never reaches the model and returns the exact BLOCKED_REPLY.
-- [ ] Add InputGuardMiddleware and log message_in, guardrail_blocked and message_out in the required order.
-- [ ] Include the correct block rule and cap the logged input at 200 characters.
-- [ ] Privacy requirement: because the input guard runs before the general PII middleware, call mask_pii() inside InputGuardMiddleware before logging a blocked input. Verify guardrail_blocked never stores raw phone, CNIC, email or card values.
+- [x] Add tests proving blocked input never reaches the model and returns the exact BLOCKED_REPLY.
+- [x] Add InputGuardMiddleware and log message_in, guardrail_blocked and message_out in the required order.
+- [x] Include the correct block rule and cap the logged input at 200 characters.
+- [x] Privacy requirement: because the input guard runs before the general PII middleware, call mask_pii() inside InputGuardMiddleware before logging a blocked input. Verify guardrail_blocked never stores raw phone, CNIC, email or card values.
 4. Prompt-leak guard and repeated-block ticket (G4, G6)
 - [ ] Add tests for leak replacement, metadata/tool-call preservation, leak-before-approval ordering and the shared three-block counter.
 - [ ] Add LeakGuardMiddleware; preserve message ID, tool calls and metadata while preventing pending tool execution after a leak.

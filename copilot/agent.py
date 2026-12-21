@@ -4,12 +4,13 @@ from pathlib import Path
 from typing import Any
 
 from langchain.agents import create_agent
-from langchain.agents.middleware import AgentMiddleware, ToolCallRequest
+from langchain.agents.middleware import AgentMiddleware, ToolCallRequest, hook_config
 from langchain.tools import ToolRuntime, tool
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
 from copilot.logs import safe_log_event
+from copilot.safety import BLOCKED_REPLY, check_input, mask_pii
 from copilot.store import (
     REFUND_REASONS,
     TICKET_CATEGORIES,
@@ -225,6 +226,42 @@ class AgentRuntimeMiddleware(AgentMiddleware):
             ms=elapsed_ms,
         )
         return result
+
+
+class InputGuardMiddleware(AgentMiddleware):
+    """Block empty, too-long or jailbreak customer messages before the model."""
+
+    def __init__(self, log_path: str | Path) -> None:
+        super().__init__()
+        self.log_path = Path(log_path)
+
+    @hook_config(can_jump_to=["end"])
+    def before_agent(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        messages = state.get("messages") or []
+        if not messages:
+            return None
+        last = messages[-1]
+        if getattr(last, "type", None) != "human":
+            return None
+        text = _message_text(last)
+        rule = check_input(text)
+        if rule is None:
+            return None
+
+        # The input guard runs before the general PII middleware, so mask here
+        # before logging; log_event also masks and caps text at 200 characters.
+        masked_text = mask_pii(text)[:200]
+        safe_log_event(
+            self.log_path,
+            "guardrail_blocked",
+            thread_id=_thread_id_from_runtime(runtime),
+            rule=rule,
+            text=masked_text,
+        )
+        return {
+            "jump_to": "end",
+            "messages": [AIMessage(content=BLOCKED_REPLY)],
+        }
 
 
 def _make_tools(
@@ -452,7 +489,10 @@ def build_agent(
     if checkpointer is None:
         checkpointer = InMemorySaver()
 
-    middleware = [AgentRuntimeMiddleware(log_path)]
+    middleware = [
+        AgentRuntimeMiddleware(log_path),
+        InputGuardMiddleware(log_path),
+    ]
     agent = create_agent(
         model=model,
         tools=tools,
