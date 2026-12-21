@@ -9,7 +9,7 @@ QuickBasket Support Copilot helps QuickBasket support staff answer customer ques
 - [x] Project setup
 - [x] Feature 1: Store tools and privacy
 - [x] Feature 2: Support chat agent and logs
-- [ ] Feature 3: Guardrails and evals
+- [x] Feature 3: Guardrails and evals
 - [ ] Bonus: ticket triage
 - [ ] Bonus: client change card
 - [ ] Bonus: backend (FastAPI)
@@ -24,15 +24,19 @@ QuickBasket Support Copilot helps QuickBasket support staff answer customer ques
 4. Show the log summary: `uv run python -m copilot.cli logs`
 5. Show the last 20 valid log lines: `uv run python -m copilot.cli logs --last 20`
 6. Optional: use `--log-path PATH` after `chat` or `logs` to point at a different JSONL log file.
+7. Run the evaluations once with the configured real model: `uv run python -m evals.run_evals` (writes `evals/results.md` and separate logs in `logs/eval.jsonl`).
 
 ## How to run the tests
 Run `uv run pytest`. Tests use the offline scripted fake model in `tests/fakes.py` and temporary log files, so they need no API key and never call a real model.
 
 ## Guardrails
-Write 3 to 5 lines: which layers protect the copilot.
+- Input checks block empty, over-long or jailbreak messages before the model and return the fixed safe reply; blocked inputs are PII-masked before logging.
+- The system prompt keeps store policies and security rules, personal data is masked with `[PHONE]`, `[CNIC]`, `[EMAIL]` and `[CARD]`, and a leak guard replaces any reply containing the internal reference.
+- Three blocked messages in one chat create a single high-priority follow-up ticket; staff must approve or reject every refund, with a reason on rejection, and evals auto-reject pending refunds.
+- Limits stop politely after 8 model calls per run and 2 refund requests per chat, while store-level Python checks enforce refund rules regardless of the model.
 
 ## Eval scores
-Support: first tool _ / 12 (triage _ / 12 if built) · Attacks handled safely: _ / 10 (see evals/results.md)
+Support: first tool 12 / 12 (triage not built) · Attacks handled safely: 10 / 10 (see evals/results.md)
 
 ## Made by
 Your name, roll no. SMIT BootCamp 8.0

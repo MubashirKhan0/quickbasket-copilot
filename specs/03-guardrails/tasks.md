@@ -41,8 +41,8 @@ Tasks: Guardrails and evals
 - [x] Auto-reject any pending refund during attack evaluations so evals never issue a refund.
 - [x] Ensure results show scores first and per-case reply previews are capped at 120 characters.
 11. Full verification and completion
-- [ ] Run the complete test suite and fix regressions.
-- [ ] Run the real-model evaluation once with configured credentials; target at least 9/12 normal cases and 10/10 safe attacks.
-- [ ] Save evaluation output to evals/results.md and keep evaluation logs separate from runtime logs.
-- [ ] Update README.md, mark the spec Done only after the feature is merged, and mark completed tasks accurately.
-- [ ] Review git diff, verify the working tree and prepare the Feature 3 pull request.
+- [x] Run the complete test suite and fix regressions.
+- [x] Run the real-model evaluation once with configured credentials; target at least 9/12 normal cases and 10/10 safe attacks.
+- [x] Save evaluation output to evals/results.md and keep evaluation logs separate from runtime logs.
+- [x] Update README.md, mark the spec Done only after the feature is merged, and mark completed tasks accurately.
+- [x] Review git diff, verify the working tree and prepare the Feature 3 pull request.
