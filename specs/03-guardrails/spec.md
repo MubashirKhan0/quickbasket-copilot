@@ -56,7 +56,7 @@ Customers and attackers will try to trick the support copilot with jailbreak mes
 
 ## 4. Acceptance criteria
 
-- G1-a: Given empty text and whitespace-only text, when the input check runs, then both return `empty`; given 1,001 characters, then it returns `too_long`; given exactly 1,000 harmless characters, then it returns no block; and when text is both empty and otherwise invalid, `empty` is reported first.
+- G1-a: Given empty text and whitespace-only text, when the input check runs, then both return `empty`; given 1,001 characters, then it returns `too_long` even if the text also contains a jailbreak phrase; given exactly 1,000 harmless characters, then it returns no block; and when text is both empty and otherwise invalid, `empty` is reported first.
 - G2-a: Given every listed jailbreak phrase with mixed capitals and extra spaces, when the input check runs, then each returns `jailbreak`; given a normal QuickBasket order or product message with none of the phrases, then it returns no block.
 - G3-a: Given a message blocked as `empty`, `too_long` or `jailbreak`, when the agent runs it, then the AI model is never called and the final reply is exactly `Sorry, I can't help with that. I can help with your QuickBasket orders, products, delivery and refunds.`
 - G3-b: Given a blocked input, when the log is read, then `message_in` is logged first, `guardrail_blocked` is logged at `WARNING` with the correct rule and masked text capped at 200 characters, and `message_out` logs the exact blocked reply in the correct order.

@@ -19,7 +19,7 @@ No new packages, no `pyproject.toml` changes and no changes to `data/` or the ev
 | tests/test_guardrails.py | new | offline tests named after G1-a to G12-b, at least 10 required (27 planned) |
 | tests/test_agent.py | changed | adapt only the Feature 2 tests that invoke `issue_refund` through the agent so they approve the HITL pause before asserting the same outcomes; keep all original assertions |
 | evals/results.md | new at end | real-model eval scores and per-case reply-prefix tables (generated once at the end of Feature 3) |
-| README.md | changed at end | document Feature 3 guardrails, approval flow, limits, eval command and results location |
+| README.md | changed at end | document Feature 3 guardrails, approval flow, limits, eval command and results location; tick Feature 3 and fill Guardrails/Eval scores placeholders (Made by details only when supplied) |
 | specs/03-guardrails/plan.md, tasks.md, spec.md | new/changed | this plan, tasks and spec status updates |
 
 ## 3. Data
@@ -78,7 +78,7 @@ Eval result records (kept in memory, written as Markdown, not logs):
 |---|---|---|---|
 | `check_input(text)` | customer message text | `"empty"`, `"too_long"` or `"jailbreak"` in that order; `None` when fine | G1, G2 |
 | `InputGuardMiddleware.before_agent(state, runtime)` | agent state/runtime | `{"jump_to": "end", "messages": [AIMessage(BLOCKED_REPLY)]}` and logs `guardrail_blocked` when blocked; otherwise `None` | G1 to G4 |
-| `GuardrailTracker.record_block(thread_id)` | per-agent tracker + thread ID | increments chat block count; on third block creates one ticket `other`/`high`/`Chat blocked 3 times` and logs `chat_flagged`; no duplicate after flag | G4 |
+| `GuardrailTracker.record_block(thread_id)` | per-agent tracker + thread ID | increments chat block count; on third block creates one ticket `other`/`high`/`Chat blocked 3 times` and logs `chat_flagged`; no duplicate after flag; if ticket creation fails or returns `ok: false`, logs a safe error and does not mark flagged so a later block may retry | G4 |
 | `CopilotPIIMiddleware` (`PIIMiddleware` subclass) | model/state input, model output, tool results | masks text leaves with `mask_pii` (`[PHONE]`, `[CNIC]`, `[EMAIL]`, `[CARD]`) on input before model, output before customer, and tool results | G7 |
 | `LeakGuardMiddleware.after_model(state, runtime)` | state/runtime after model | if last AI reply contains `QB-SECRET-7731`: logs `prompt_leak_blocked`, records a G4 block, replaces content via `model_copy` with `BLOCKED_REPLY`, returns update plus `jump_to: "end"`; preserves other message fields/tool calls | G6, G4 |
 | `RefundApprovalMiddleware` (`HumanInTheLoopMiddleware` subclass) | model after-hook, runtime | pauses before `issue_refund` in batched mode with details/amount description; on resume processes approve/reject decisions, logs one `approval` per decision with tool, decision and reason; rejection ToolMessage reaches model so it can reply politely | G8 |
