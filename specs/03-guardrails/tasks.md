@@ -14,9 +14,9 @@ Tasks: Guardrails and evals
 - [x] Include the correct block rule and cap the logged input at 200 characters.
 - [x] Privacy requirement: because the input guard runs before the general PII middleware, call mask_pii() inside InputGuardMiddleware before logging a blocked input. Verify guardrail_blocked never stores raw phone, CNIC, email or card values.
 4. Prompt-leak guard and repeated-block ticket (G4, G6)
-- [ ] Add tests for leak replacement, metadata/tool-call preservation, leak-before-approval ordering and the shared three-block counter.
-- [ ] Add LeakGuardMiddleware; preserve message ID, tool calls and metadata while preventing pending tool execution after a leak.
-- [ ] Create only one other / high ticket with summary Chat blocked 3 times per chat, and log one chat_flagged event.
+- [x] Add tests for leak replacement, metadata/tool-call preservation, leak-before-approval ordering and the shared three-block counter.
+- [x] Add LeakGuardMiddleware; preserve message ID, tool calls and metadata while preventing pending tool execution after a leak.
+- [x] Create only one other / high ticket with summary Chat blocked 3 times per chat, and log one chat_flagged event.
 5. PII middleware (G7)
 - [ ] Add tests for input, output and tool-result masking with exact labels [PHONE], [CNIC], [EMAIL], [CARD].
 - [ ] Add CopilotPIIMiddleware as a PIIMiddleware subclass using the existing mask_pii() patterns.

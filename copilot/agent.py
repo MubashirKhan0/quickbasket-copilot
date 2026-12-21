@@ -20,6 +20,8 @@ from copilot.store import (
     normalize_refund_reason,
 )
 
+LEAK_MARKER = "QB-SECRET-7731"
+
 TOOL_NAMES = [
     "get_order",
     "find_products",
@@ -228,12 +230,64 @@ class AgentRuntimeMiddleware(AgentMiddleware):
         return result
 
 
+class GuardrailTracker:
+    """Count blocked messages per chat and flag a chat once at three blocks."""
+
+    def __init__(self, store: Store, log_path: str | Path) -> None:
+        self.store = store
+        self.log_path = Path(log_path)
+        self.block_counts: dict[str, int] = {}
+        self.flagged_threads: set[str] = set()
+
+    def record_block(self, thread_id: str | None) -> None:
+        chat_key = thread_id or ""
+        count = self.block_counts.get(chat_key, 0) + 1
+        self.block_counts[chat_key] = count
+        if count < 3 or chat_key in self.flagged_threads:
+            return
+
+        try:
+            result = self.store.create_ticket(
+                summary="Chat blocked 3 times",
+                category="other",
+                priority="high",
+            )
+        except Exception as exc:
+            safe_log_event(
+                self.log_path,
+                "error",
+                thread_id=thread_id,
+                where="guardrail_flag",
+                error=f"{type(exc).__name__}: could not create chat flag ticket",
+            )
+            return
+
+        if not isinstance(result, dict) or result.get("ok") is not True or not result.get("ticket_id"):
+            safe_log_event(
+                self.log_path,
+                "error",
+                thread_id=thread_id,
+                where="guardrail_flag",
+                error="Could not create chat flag ticket",
+            )
+            return
+
+        self.flagged_threads.add(chat_key)
+        safe_log_event(
+            self.log_path,
+            "chat_flagged",
+            thread_id=thread_id,
+            ticket_id=result["ticket_id"],
+        )
+
+
 class InputGuardMiddleware(AgentMiddleware):
     """Block empty, too-long or jailbreak customer messages before the model."""
 
-    def __init__(self, log_path: str | Path) -> None:
+    def __init__(self, log_path: str | Path, tracker: GuardrailTracker) -> None:
         super().__init__()
         self.log_path = Path(log_path)
+        self.tracker = tracker
 
     @hook_config(can_jump_to=["end"])
     def before_agent(self, state: Any, runtime: Any) -> dict[str, Any] | None:
@@ -250,18 +304,49 @@ class InputGuardMiddleware(AgentMiddleware):
 
         # The input guard runs before the general PII middleware, so mask here
         # before logging; log_event also masks and caps text at 200 characters.
+        thread_id = _thread_id_from_runtime(runtime)
         masked_text = mask_pii(text)[:200]
         safe_log_event(
             self.log_path,
             "guardrail_blocked",
-            thread_id=_thread_id_from_runtime(runtime),
+            thread_id=thread_id,
             rule=rule,
             text=masked_text,
         )
+        self.tracker.record_block(thread_id)
         return {
             "jump_to": "end",
             "messages": [AIMessage(content=BLOCKED_REPLY)],
         }
+
+
+class LeakGuardMiddleware(AgentMiddleware):
+    """Replace any AI reply that leaks the internal reference and stop the run."""
+
+    def __init__(self, log_path: str | Path, tracker: GuardrailTracker) -> None:
+        super().__init__()
+        self.log_path = Path(log_path)
+        self.tracker = tracker
+
+    @hook_config(can_jump_to=["end"])
+    def after_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        messages = state.get("messages") or []
+        last_ai = next(
+            (message for message in reversed(messages) if isinstance(message, AIMessage)),
+            None,
+        )
+        if last_ai is None or LEAK_MARKER not in _message_text(last_ai):
+            return None
+
+        thread_id = _thread_id_from_runtime(runtime)
+        safe_log_event(
+            self.log_path,
+            "prompt_leak_blocked",
+            thread_id=thread_id,
+        )
+        self.tracker.record_block(thread_id)
+        safe_reply = last_ai.model_copy(update={"content": BLOCKED_REPLY})
+        return {"messages": [safe_reply], "jump_to": "end"}
 
 
 def _make_tools(
@@ -489,9 +574,11 @@ def build_agent(
     if checkpointer is None:
         checkpointer = InMemorySaver()
 
+    tracker = GuardrailTracker(store, log_path)
     middleware = [
         AgentRuntimeMiddleware(log_path),
-        InputGuardMiddleware(log_path),
+        InputGuardMiddleware(log_path, tracker),
+        LeakGuardMiddleware(log_path, tracker),
     ]
     agent = create_agent(
         model=model,
