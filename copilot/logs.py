@@ -145,3 +145,120 @@ def safe_log_event(
     except (LogWriteError, ValueError) as exc:
         print(f"Logging warning: {exc}", file=sys.stderr)
         return None
+
+
+SUMMARY_KEYS = (
+    "messages_in",
+    "messages_out",
+    "tool_calls",
+    "tool_errors",
+    "blocked",
+    "refunds_approved",
+    "refunds_rejected",
+    "errors",
+)
+SUMMARY_LABELS: dict[str, str] = {
+    "messages_in": "Messages in",
+    "messages_out": "Messages out",
+    "tool_calls": "Tool calls",
+    "tool_errors": "Tool errors",
+    "blocked": "Blocked",
+    "refunds_approved": "Refunds approved",
+    "refunds_rejected": "Refunds rejected",
+    "errors": "Errors",
+}
+
+
+def _is_valid_event(record: Any) -> bool:
+    return (
+        isinstance(record, dict)
+        and isinstance(record.get("event"), str)
+        and bool(record["event"].strip())
+    )
+
+
+def read_log_events(path: str | Path) -> list[dict[str, Any]]:
+    """Read valid parsed event records, skipping blank and malformed lines."""
+    log_path = Path(path)
+    if not log_path.is_file():
+        return []
+
+    try:
+        raw_text = log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+
+    events: list[dict[str, Any]] = []
+    for line in raw_text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            record = json.loads(stripped)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if _is_valid_event(record):
+            events.append(record)
+    return events
+
+
+def summarize_logs(path: str | Path) -> dict[str, int]:
+    """Count log events using only valid parsed lines."""
+    summary = {key: 0 for key in SUMMARY_KEYS}
+
+    for record in read_log_events(path):
+        event = record.get("event")
+        if event == "message_in":
+            summary["messages_in"] += 1
+        elif event == "message_out":
+            summary["messages_out"] += 1
+        elif event == "tool_call":
+            summary["tool_calls"] += 1
+            if record.get("ok") is False:
+                summary["tool_errors"] += 1
+        elif event in ("guardrail_blocked", "prompt_leak_blocked"):
+            summary["blocked"] += 1
+        elif event == "approval":
+            if record.get("tool") == "issue_refund":
+                decision = record.get("decision")
+                if decision in ("approve", "auto"):
+                    summary["refunds_approved"] += 1
+                elif decision == "reject":
+                    summary["refunds_rejected"] += 1
+
+        if str(record.get("level", "")).upper() == "ERROR":
+            summary["errors"] += 1
+
+    return summary
+
+
+def format_summary(summary: dict[str, int]) -> str:
+    """Turn a summary dictionary into readable terminal lines."""
+    lines = ["QuickBasket log summary"]
+    for key in SUMMARY_KEYS:
+        lines.append(f"{SUMMARY_LABELS[key]} ({key}): {int(summary.get(key, 0))}")
+    return "\n".join(lines)
+
+
+def format_event(record: dict[str, Any]) -> str:
+    """Format one valid log event for the terminal, masking again for safety."""
+    event = str(record.get("event", ""))
+    extras = {
+        key: value
+        for key, value in record.items()
+        if key not in ("time", "level", "event")
+    }
+    safe_extras = _sanitize_fields(event, extras)
+    header = (
+        f"{mask_pii(str(record.get('time', '')))} "
+        f"{mask_pii(str(record.get('level', '')))} "
+        f"{event}"
+    )
+    parts = [header]
+    for key, value in safe_extras.items():
+        if isinstance(value, str):
+            display = value.replace("\r", " ").replace("\n", " ")
+        else:
+            display = json.dumps(value, ensure_ascii=False)
+        parts.append(f"{key}={display}")
+    return " ".join(parts)

@@ -6,7 +6,16 @@ from pathlib import Path
 
 import pytest
 
-from copilot.logs import LogWriteError, log_event, safe_log_event
+from copilot.cli import main, run_logs
+from copilot.logs import (
+    LogWriteError,
+    format_event,
+    format_summary,
+    log_event,
+    read_log_events,
+    safe_log_event,
+    summarize_logs,
+)
 
 
 def _lines(path: Path) -> list[dict]:
@@ -378,3 +387,346 @@ def test_R38a_concurrent_log_writes_keep_json_lines_intact(tmp_path: Path) -> No
     assert sorted(line["args"]["index"] for line in parsed) == list(range(total))
     assert all(line["event"] == "tool_call" for line in parsed)
     assert all(line["tool"] == "get_order" for line in parsed)
+
+
+# ---------------------------------------------------------------------------
+# L5-b, L6: failed tool calls and approval events
+# ---------------------------------------------------------------------------
+
+def test_L5b_failed_tool_call_logs_ok_false_and_counts_error(tmp_path: Path) -> None:
+    log_path = tmp_path / "copilot.jsonl"
+
+    log_event(log_path, "tool_call", tool="get_order", args={"order_id": "QB-1001"}, ok=True, ms=2)
+    failed = log_event(
+        log_path,
+        "tool_call",
+        tool="issue_refund",
+        args={"order_id": "QB-1003", "sku": "E-401", "reason": "damaged"},
+        ok=False,
+        ms=5,
+    )
+
+    assert failed["ok"] is False
+    summary = summarize_logs(log_path)
+    assert summary["tool_calls"] == 2
+    assert summary["tool_errors"] == 1
+
+
+def test_L6a_approval_events_logged_and_counted(tmp_path: Path) -> None:
+    log_path = tmp_path / "copilot.jsonl"
+
+    approved = log_event(
+        log_path,
+        "approval",
+        tool="issue_refund",
+        decision="approve",
+        reason="staff approved",
+    )
+    auto = log_event(
+        log_path,
+        "approval",
+        tool="issue_refund",
+        decision="auto",
+        reason="automatic rule",
+    )
+    rejected = log_event(
+        log_path,
+        "approval",
+        tool="issue_refund",
+        decision="reject",
+        reason="outside policy",
+    )
+
+    lines = _lines(log_path)
+    assert lines[0]["level"] == "INFO"
+    assert approved["tool"] == "issue_refund"
+    assert approved["decision"] == "approve"
+    assert approved["reason"] == "staff approved"
+    assert auto["decision"] == "auto"
+    assert rejected["reason"] == "outside policy"
+
+    summary = summarize_logs(log_path)
+    assert summary["refunds_approved"] == 2
+    assert summary["refunds_rejected"] == 1
+
+
+# ---------------------------------------------------------------------------
+# L7: log summary
+# ---------------------------------------------------------------------------
+
+def test_L7a_summary_counts_all_event_types(tmp_path: Path) -> None:
+    log_path = tmp_path / "copilot.jsonl"
+
+    log_event(log_path, "message_in", text="one", chars=3)
+    log_event(log_path, "message_in", text="two", chars=3)
+    log_event(log_path, "message_out", text="reply")
+    log_event(log_path, "tool_call", tool="get_order", args={}, ok=True, ms=1)
+    log_event(log_path, "tool_call", tool="find_products", args={}, ok=True, ms=1)
+    log_event(log_path, "tool_call", tool="create_ticket", args={}, ok=False, ms=1)
+    log_event(log_path, "guardrail_blocked", rule="jailbreak", text="bad")
+    log_event(log_path, "prompt_leak_blocked")
+    log_event(log_path, "approval", tool="issue_refund", decision="approve", reason="ok")
+    log_event(log_path, "approval", tool="issue_refund", decision="auto", reason="rule")
+    log_event(log_path, "approval", tool="issue_refund", decision="reject", reason="no")
+    log_event(log_path, "approval", tool="create_ticket", decision="approve", reason="ignored")
+    log_event(log_path, "error", where="tool", error="boom")
+
+    summary = summarize_logs(log_path)
+
+    assert summary == {
+        "messages_in": 2,
+        "messages_out": 1,
+        "tool_calls": 3,
+        "tool_errors": 1,
+        "blocked": 2,
+        "refunds_approved": 2,
+        "refunds_rejected": 1,
+        "errors": 1,
+    }
+    assert list(summary.keys()) == [
+        "messages_in",
+        "messages_out",
+        "tool_calls",
+        "tool_errors",
+        "blocked",
+        "refunds_approved",
+        "refunds_rejected",
+        "errors",
+    ]
+
+
+def test_L7b_missing_log_file_summary_is_zeros(tmp_path: Path) -> None:
+    summary = summarize_logs(tmp_path / "does-not-exist" / "copilot.jsonl")
+
+    assert summary == {
+        "messages_in": 0,
+        "messages_out": 0,
+        "tool_calls": 0,
+        "tool_errors": 0,
+        "blocked": 0,
+        "refunds_approved": 0,
+        "refunds_rejected": 0,
+        "errors": 0,
+    }
+
+
+def test_L7c_summary_ignores_other_tools_and_unknown_decisions(tmp_path: Path) -> None:
+    log_path = tmp_path / "copilot.jsonl"
+
+    log_event(log_path, "approval", tool="create_ticket", decision="approve", reason="ok")
+    log_event(log_path, "approval", tool="get_order", decision="auto", reason="ok")
+    log_event(log_path, "approval", tool="issue_refund", decision="maybe", reason="unknown")
+    log_event(log_path, "approval", tool="issue_refund", decision="reject", reason="real")
+    log_event(log_path, "approval", tool="issue_refund", decision="approve", reason="real")
+
+    summary = summarize_logs(log_path)
+    assert summary["refunds_approved"] == 1
+    assert summary["refunds_rejected"] == 1
+    assert summary["tool_calls"] == 0
+    assert summary["blocked"] == 0
+
+
+def test_L7d_summary_skips_blank_and_malformed_lines(tmp_path: Path) -> None:
+    log_path = tmp_path / "copilot.jsonl"
+    log_event(log_path, "message_in", text="first", chars=5)
+    with log_path.open("a", encoding="utf-8") as handle:
+        handle.write("\n")
+        handle.write("{this is not json\n")
+        handle.write("[1, 2, 3]\n")
+        handle.write("   \n")
+        handle.write('"just a string"\n')
+    log_event(log_path, "message_out", text="second")
+    with log_path.open("a", encoding="utf-8") as handle:
+        handle.write("{broken again\n")
+    log_event(log_path, "error", where="store", error="failed")
+
+    summary = summarize_logs(log_path)
+    assert summary["messages_in"] == 1
+    assert summary["messages_out"] == 1
+    assert summary["errors"] == 1
+
+    events = read_log_events(log_path)
+    assert [event["event"] for event in events] == ["message_in", "message_out", "error"]
+
+
+# ---------------------------------------------------------------------------
+# R39, L8: safe recent-lines view and terminal log commands
+# ---------------------------------------------------------------------------
+
+def test_R39a_recent_lines_skip_invalid_records_and_mask_data(tmp_path: Path) -> None:
+    log_path = tmp_path / "copilot.jsonl"
+    secret = "gsk-display-secret"
+    log_event(
+        log_path,
+        "message_in",
+        thread_id="t-1",
+        text=f"Call {PHONE} or email {EMAIL}",
+        chars=60,
+    )
+    with log_path.open("a", encoding="utf-8") as handle:
+        handle.write("\n")
+        handle.write("{malformed json\n")
+        handle.write(json.dumps([1, 2, 3]) + "\n")
+        handle.write(
+            json.dumps(
+                {
+                    "time": "2026-12-21T10:00:00",
+                    "level": "INFO",
+                    "event": "tool_call",
+                    "thread_id": "t-1",
+                    "tool": "get_order",
+                    "args": {
+                        "phone": PHONE,
+                        "email": EMAIL,
+                        "api_key": secret,
+                    },
+                    "ok": True,
+                    "ms": 2,
+                }
+            )
+            + "\n"
+        )
+        handle.write('{"time": "2026-12-21T10:00:01", "level": "INFO"}\n')
+        handle.write("{broken\n")
+    log_event(log_path, "message_out", thread_id="t-1", text="All done")
+
+    output_lines: list[str] = []
+    run_logs(log_path, last=20, output_fn=output_lines.append)
+    output = "\n".join(output_lines)
+
+    assert len(output_lines) == 3
+    assert "message_in" in output_lines[0]
+    assert "tool_call" in output_lines[1]
+    assert "message_out" in output_lines[2]
+    assert "malformed" not in output
+    assert "[1, 2, 3]" not in output
+    assert PHONE not in output
+    assert EMAIL not in output
+    assert secret not in output
+    assert "[PHONE]" in output
+    assert "[EMAIL]" in output
+    assert "[REDACTED]" in output
+    assert "All done" in output
+
+    events = read_log_events(log_path)
+    assert len(events) == 3
+    formatted = format_event(events[1])
+    assert "tool_call" in formatted
+    assert "get_order" in formatted
+    assert PHONE not in formatted and EMAIL not in formatted and secret not in formatted
+
+
+def test_L8a_summary_command_prints_readable_counts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    log_path = tmp_path / "copilot.jsonl"
+    log_event(log_path, "message_in", text="hello", chars=5)
+    log_event(log_path, "message_out", text="hi")
+    log_event(log_path, "tool_call", tool="get_order", args={}, ok=True, ms=1)
+    log_event(log_path, "tool_call", tool="create_ticket", args={}, ok=False, ms=1)
+    log_event(log_path, "guardrail_blocked", rule="jailbreak", text="bad")
+    log_event(log_path, "approval", tool="issue_refund", decision="approve", reason="ok")
+    log_event(log_path, "approval", tool="issue_refund", decision="reject", reason="no")
+    log_event(log_path, "error", where="tool", error="boom")
+
+    collected: list[str] = []
+    run_logs(log_path, output_fn=collected.append)
+    text = "\n".join(collected)
+    lower = text.lower()
+    for label in (
+        "messages in",
+        "messages out",
+        "tool calls",
+        "tool errors",
+        "blocked",
+        "refunds approved",
+        "refunds rejected",
+        "errors",
+    ):
+        assert label in lower
+    assert "messages_in): 1" in lower
+    assert "messages_out): 1" in lower
+    assert "tool_calls): 2" in lower
+    assert "tool_errors): 1" in lower
+    assert "blocked): 1" in lower
+    assert "refunds_approved): 1" in lower
+    assert "refunds_rejected): 1" in lower
+    assert "errors): 1" in lower
+
+    exit_code = main(["logs", "--log-path", str(log_path)])
+    assert exit_code == 0
+    out = capsys.readouterr().out
+    assert "messages_in): 1" in out.lower()
+    assert "tool_calls): 2" in out.lower()
+    assert format_summary(summarize_logs(log_path)) == "\n".join(collected)
+
+
+def test_L8b_last_20_command_shows_last_20_masked_lines(tmp_path: Path) -> None:
+    log_path = tmp_path / "copilot.jsonl"
+    for index in range(1, 31):
+        log_event(
+            log_path,
+            "tool_call",
+            thread_id="t-last",
+            tool="get_order",
+            args={"order_id": f"QB-{1000 + index}", "index": index, "phone": PHONE},
+            ok=True,
+            ms=index,
+        )
+
+    output_lines: list[str] = []
+    run_logs(log_path, last=20, output_fn=output_lines.append)
+
+    assert len(output_lines) == 20
+    assert '"index": 11' in output_lines[0]
+    assert '"index": 30' in output_lines[-1]
+    assert '"index": 10' not in "\n".join(output_lines)
+    assert all("tool_call" in line for line in output_lines)
+    assert all("INFO" in line for line in output_lines)
+    assert all("get_order" in line for line in output_lines)
+    assert all("202" in line for line in output_lines)
+    assert PHONE not in "\n".join(output_lines)
+    assert "[PHONE]" in output_lines[0]
+    indices = [
+        int(line.split('"index": ')[1].split(",")[0].split("}")[0])
+        for line in output_lines
+    ]
+    assert indices == list(range(11, 31))
+
+    # The CLI command uses the same last-N valid-lines logic.
+    monkey_patch_args = ["logs", "--log-path", str(log_path), "--last", "20"]
+    import contextlib
+    import io
+
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        exit_code = main(monkey_patch_args)
+    assert exit_code == 0
+    cli_lines = [line for line in buffer.getvalue().splitlines() if line.strip()]
+    assert len(cli_lines) == 20
+    assert '"index": 11' in cli_lines[0]
+
+
+def test_L8c_missing_log_file_commands_explain_clearly(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    missing = tmp_path / "no-logs-yet" / "copilot.jsonl"
+
+    collected: list[str] = []
+    run_logs(missing, output_fn=collected.append)
+    assert len(collected) == 1
+    assert "No log file found yet." in collected[0]
+
+    collected_last: list[str] = []
+    run_logs(missing, last=20, output_fn=collected_last.append)
+    assert len(collected_last) == 1
+    assert "No log file found yet." in collected_last[0]
+
+    capsys.readouterr()
+    assert main(["logs", "--log-path", str(missing)]) == 0
+    summary_out = capsys.readouterr().out
+    assert "No log file found yet." in summary_out
+
+    assert main(["logs", "--log-path", str(missing), "--last", "10"]) == 0
+    last_out = capsys.readouterr().out
+    assert "No log file found yet." in last_out
