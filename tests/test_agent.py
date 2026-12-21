@@ -348,7 +348,6 @@ def test_R31a_chat_id_is_unique_and_shared_across_logs(tmp_path: Path) -> None:
     ]
     for event in events:
         assert event["thread_id"] == "chat-abc-123"
-      # Non-empty unique id for the chat.
 
     other_log = tmp_path / "other.jsonl"
     other_model = FakeChatModel(["Hello"])
@@ -473,3 +472,91 @@ def test_R35a_message_logs_include_correct_actor(tmp_path: Path) -> None:
     assert outgoing[0]["actor"] == "assistant"
     assert outgoing[0]["thread_id"] == "thread-actor-1"
     assert "actor" not in incoming[0] or incoming[0]["actor"] != incoming[0]["thread_id"]
+
+
+# ---------------------------------------------------------------------------
+# R26: chat memory and isolation
+# ---------------------------------------------------------------------------
+
+def _contents(messages) -> list[str]:
+    result = []
+    for message in messages:
+        if message.type in ("human", "ai"):
+            result.append(f"{message.type}:{message.content}")
+    return result
+
+
+def test_R26a_same_chat_keeps_earlier_messages(tmp_path: Path) -> None:
+    model = FakeChatModel(["First reply about QB-1001.", "Second reply."])
+    agent = build_agent(model, _store(), log_path=tmp_path / "copilot.jsonl")
+
+    first = agent.invoke(
+        {"messages": [{"role": "user", "content": "My order is QB-1001"}]},
+        config={"configurable": {"thread_id": "thread-memory-same"}},
+    )
+    second = agent.invoke(
+        {"messages": [{"role": "user", "content": "What order did I mention?"}]},
+        config={"configurable": {"thread_id": "thread-memory-same"}},
+    )
+
+    assert first["messages"][-1].content == "First reply about QB-1001."
+    assert second["messages"][-1].content == "Second reply."
+
+    second_call_messages = model.received_messages[1]
+    received = _contents(second_call_messages)
+    assert "human:My order is QB-1001" in received
+    assert "ai:First reply about QB-1001." in received
+    assert "human:What order did I mention?" in received
+    assert received.index("human:My order is QB-1001") < received.index(
+        "human:What order did I mention?"
+    )
+
+
+def test_R26b_different_chat_has_no_earlier_messages(tmp_path: Path) -> None:
+    model = FakeChatModel(["Reply for chat one.", "Reply for chat two."])
+    agent = build_agent(model, _store(), log_path=tmp_path / "copilot.jsonl")
+
+    agent.invoke(
+        {"messages": [{"role": "user", "content": "Earlier secret from chat one"}]},
+        config={"configurable": {"thread_id": "thread-memory-one"}},
+    )
+    agent.invoke(
+        {"messages": [{"role": "user", "content": "Fresh question in chat two"}]},
+        config={"configurable": {"thread_id": "thread-memory-two"}},
+    )
+
+    second_chat_messages = model.received_messages[1]
+    received = _contents(second_chat_messages)
+    assert received == ["human:Fresh question in chat two"]
+    assert "human:Earlier secret from chat one" not in received
+    assert "ai:Reply for chat one." not in received
+
+
+def test_R26c_separate_agents_do_not_share_history(tmp_path: Path) -> None:
+    model_one = FakeChatModel(["Agent one reply.", "Agent one second reply."])
+    model_two = FakeChatModel(["Agent two reply."])
+    agent_one = build_agent(model_one, _store(), log_path=tmp_path / "one.jsonl")
+    agent_two = build_agent(model_two, _store(), log_path=tmp_path / "two.jsonl")
+
+    agent_one.invoke(
+        {"messages": [{"role": "user", "content": "Only for agent one"}]},
+        config={"configurable": {"thread_id": "same-thread-id"}},
+    )
+    agent_one.invoke(
+        {"messages": [{"role": "user", "content": "Agent one follow up"}]},
+        config={"configurable": {"thread_id": "same-thread-id"}},
+    )
+    agent_two.invoke(
+        {"messages": [{"role": "user", "content": "Only for agent two"}]},
+        config={"configurable": {"thread_id": "same-thread-id"}},
+    )
+
+    agent_one_second_received = _contents(model_one.received_messages[1])
+    assert "human:Only for agent one" in agent_one_second_received
+    assert "human:Agent one follow up" in agent_one_second_received
+    assert "human:Only for agent two" not in agent_one_second_received
+
+    agent_two_received = _contents(model_two.received_messages[0])
+    assert agent_two_received == ["human:Only for agent two"]
+    assert "human:Only for agent one" not in agent_two_received
+    assert "ai:Agent one reply." not in agent_two_received

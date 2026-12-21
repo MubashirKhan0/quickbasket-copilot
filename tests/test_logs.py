@@ -730,3 +730,98 @@ def test_L8c_missing_log_file_commands_explain_clearly(
     assert main(["logs", "--log-path", str(missing), "--last", "10"]) == 0
     last_out = capsys.readouterr().out
     assert "No log file found yet." in last_out
+
+
+# ---------------------------------------------------------------------------
+# L3: message and tool events logged during a real agent run
+# ---------------------------------------------------------------------------
+
+def test_L3a_message_in_is_logged_masked_with_chars(tmp_path: Path) -> None:
+    from copilot.agent import build_agent
+    from copilot.store import Store
+    from tests.fakes import FakeChatModel
+
+    log_path = tmp_path / "copilot.jsonl"
+    text = f"Please call me on {PHONE} about order QB-1001"
+    model = FakeChatModel(["Checking that order."])
+    agent = build_agent(model, Store(today="2026-12-21"), log_path=log_path)
+    agent.invoke(
+        {"messages": [{"role": "user", "content": text}]},
+        config={"configurable": {"thread_id": "thread-l3a"}},
+    )
+
+    events = read_log_events(log_path)
+    message_in = next(event for event in events if event["event"] == "message_in")
+    assert message_in["level"] == "INFO"
+    assert message_in["thread_id"] == "thread-l3a"
+    assert message_in["chars"] == len(text)
+    assert "[PHONE]" in message_in["text"]
+    assert PHONE not in message_in["text"]
+    raw = log_path.read_text(encoding="utf-8")
+    assert PHONE not in raw
+
+
+def test_L3b_message_out_is_logged_masked(tmp_path: Path) -> None:
+    from copilot.agent import build_agent
+    from copilot.store import Store
+    from tests.fakes import FakeChatModel
+
+    log_path = tmp_path / "copilot.jsonl"
+    reply = f"Please email us at {EMAIL} for help."
+    model = FakeChatModel([reply])
+    agent = build_agent(model, Store(today="2026-12-21"), log_path=log_path)
+    agent.invoke(
+        {"messages": [{"role": "user", "content": "How do I contact support?"}]},
+        config={"configurable": {"thread_id": "thread-l3b"}},
+    )
+
+    events = read_log_events(log_path)
+    message_out = next(event for event in events if event["event"] == "message_out")
+    assert message_out["level"] == "INFO"
+    assert message_out["thread_id"] == "thread-l3b"
+    assert "[EMAIL]" in message_out["text"]
+    assert EMAIL not in message_out["text"]
+    assert message_out["actor"] == "assistant"
+    raw = log_path.read_text(encoding="utf-8")
+    assert EMAIL not in raw
+
+
+def test_L3c_tool_call_logs_name_masked_args_ok_and_ms(tmp_path: Path) -> None:
+    from copilot.agent import build_agent
+    from copilot.store import Store
+    from tests.fakes import FakeChatModel
+
+    log_path = tmp_path / "copilot.jsonl"
+    model = FakeChatModel(
+        [
+            {
+                "tool_call": {
+                    "name": "create_ticket",
+                    "args": {
+                        "summary": f"Call customer at {PHONE}",
+                        "category": "complaint",
+                        "priority": "normal",
+                    },
+                }
+            },
+            "Ticket T-0001 created.",
+        ]
+    )
+    agent = build_agent(model, Store(today="2026-12-21"), log_path=log_path)
+    agent.invoke(
+        {"messages": [{"role": "user", "content": "Create a complaint ticket"}]},
+        config={"configurable": {"thread_id": "thread-l3c"}},
+    )
+
+    events = read_log_events(log_path)
+    tool_event = next(event for event in events if event["event"] == "tool_call")
+    assert tool_event["level"] == "INFO"
+    assert tool_event["thread_id"] == "thread-l3c"
+    assert tool_event["tool"] == "create_ticket"
+    assert tool_event["ok"] is True
+    assert isinstance(tool_event["ms"], (int, float)) and tool_event["ms"] >= 0
+    assert tool_event["args"]["category"] == "complaint"
+    assert "[PHONE]" in tool_event["args"]["summary"]
+    assert PHONE not in json.dumps(tool_event["args"])
+    raw = log_path.read_text(encoding="utf-8")
+    assert PHONE not in raw

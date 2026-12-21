@@ -1,11 +1,14 @@
 import json
+import time
 from pathlib import Path
 from typing import Any
 
 from langchain.agents import create_agent
+from langchain.agents.middleware import AgentMiddleware, ToolCallRequest
 from langchain.tools import ToolRuntime, tool
 from langgraph.checkpoint.memory import InMemorySaver
 
+from copilot.logs import safe_log_event
 from copilot.store import (
     REFUND_REASONS,
     TICKET_CATEGORIES,
@@ -65,14 +68,105 @@ def _required_text(value: Any, field_name: str) -> tuple[str | None, str | None]
     return value.strip(), None
 
 
-def _thread_id_from_runtime(runtime: ToolRuntime) -> str:
+def _thread_id_from_runtime(runtime: Any) -> str | None:
     config = getattr(runtime, "config", None) or {}
     configurable = config.get("configurable") or {}
     thread_id = configurable.get("thread_id")
     if thread_id is None:
         execution_info = getattr(runtime, "execution_info", None)
         thread_id = getattr(execution_info, "thread_id", None)
-    return str(thread_id) if thread_id else ""
+    return str(thread_id) if thread_id else None
+
+
+def _message_text(message: Any) -> str:
+    content = getattr(message, "content", "")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and item.get("type") == "text":
+                parts.append(str(item.get("text", "")))
+        return "\n".join(parts)
+    return "" if content is None else str(content)
+
+
+def _tool_result_ok(result: Any) -> bool:
+    if getattr(result, "status", None) == "error":
+        return False
+    content = getattr(result, "content", None)
+    if isinstance(content, str):
+        try:
+            parsed = json.loads(content)
+        except (ValueError, json.JSONDecodeError):
+            parsed = None
+        if isinstance(parsed, dict) and parsed.get("ok") is False:
+            return False
+    return True
+
+
+class AgentRuntimeMiddleware(AgentMiddleware):
+    """Log chat messages and tool calls, and keep tool failures safe."""
+
+    def __init__(self, log_path: str | Path) -> None:
+        super().__init__()
+        self.log_path = Path(log_path)
+
+    def before_agent(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        messages = state.get("messages") or []
+        if not messages:
+            return None
+        last = messages[-1]
+        if getattr(last, "type", None) != "human":
+            return None
+        text = _message_text(last)
+        safe_log_event(
+            self.log_path,
+            "message_in",
+            thread_id=_thread_id_from_runtime(runtime),
+            actor="staff",
+            text=text,
+            chars=len(text),
+        )
+        return None
+
+    def after_agent(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        messages = state.get("messages") or []
+        if not messages:
+            return None
+        last = messages[-1]
+        if getattr(last, "type", None) != "ai":
+            return None
+        text = _message_text(last)
+        safe_log_event(
+            self.log_path,
+            "message_out",
+            thread_id=_thread_id_from_runtime(runtime),
+            actor="assistant",
+            text=text,
+        )
+        return None
+
+    def wrap_tool_call(self, request: ToolCallRequest, handler: Any) -> Any:
+        tool_call = request.tool_call or {}
+        tool_name = str(tool_call.get("name", ""))
+        args = tool_call.get("args") or {}
+        thread_id = _thread_id_from_runtime(request.runtime)
+        started = time.perf_counter()
+        result = handler(request)
+        elapsed_ms = max(0, int(round((time.perf_counter() - started) * 1000)))
+        safe_log_event(
+            self.log_path,
+            "tool_call",
+            thread_id=thread_id,
+            tool=tool_name,
+            args=args,
+            ok=_tool_result_ok(result),
+            ms=elapsed_ms,
+        )
+        return result
 
 
 def _make_tools(
@@ -153,7 +247,7 @@ def _make_tools(
         result = store.check_refund(normalized, clean_sku, canonical_reason)
         if result.get("eligible") is True:
             key = (
-                _thread_id_from_runtime(runtime),
+                _thread_id_from_runtime(runtime) or "",
                 normalized,
                 clean_sku.upper(),
                 canonical_reason,
@@ -195,7 +289,7 @@ def _make_tools(
             )
 
         key = (
-            _thread_id_from_runtime(runtime),
+            _thread_id_from_runtime(runtime) or "",
             normalized,
             clean_sku.upper(),
             canonical_reason,
@@ -297,10 +391,12 @@ def build_agent(
     if checkpointer is None:
         checkpointer = InMemorySaver()
 
+    middleware = [AgentRuntimeMiddleware(log_path)]
     agent = create_agent(
         model=model,
         tools=tools,
         system_prompt=SYSTEM_PROMPT,
+        middleware=middleware,
         checkpointer=checkpointer,
     )
     agent.tools = tools
