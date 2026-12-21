@@ -560,3 +560,193 @@ def test_R26c_separate_agents_do_not_share_history(tmp_path: Path) -> None:
     assert agent_two_received == ["human:Only for agent two"]
     assert "human:Only for agent one" not in agent_two_received
     assert "ai:Agent one reply." not in agent_two_received
+
+
+# ---------------------------------------------------------------------------
+# R28, R34: tool failures are caught safely and never claim success
+# ---------------------------------------------------------------------------
+
+def test_R28a_tool_error_is_caught_and_logged(tmp_path: Path, monkeypatch) -> None:
+    log_path = tmp_path / "copilot.jsonl"
+    store = _store()
+
+    def broken_get_order(order_id: str):
+        raise RuntimeError("database connection lost")
+
+    monkeypatch.setattr(store, "get_order", broken_get_order)
+    model = FakeChatModel(
+        [
+            {"tool_call": {"name": "get_order", "args": {"order_id": "QB-1001"}}},
+            "Sorry, I could not check that order. I can create a ticket for you.",
+        ]
+    )
+    agent = build_agent(model, store, log_path=log_path)
+    result = _invoke(agent, thread_id="thread-r28a")
+
+    assert result["messages"][-1].content.startswith("Sorry, I could not check")
+    tool_messages = _tool_messages(result)
+    assert len(tool_messages) == 1
+    failure_content = tool_messages[0].content
+    assert "failed" in failure_content.lower() or "error" in failure_content.lower()
+    assert "database connection lost" not in failure_content
+
+    # The model receives the tool failure result on its second call.
+    second_call = model.received_messages[1]
+    second_tool_messages = [message for message in second_call if message.type == "tool"]
+    assert len(second_tool_messages) == 1
+    assert second_tool_messages[0].content == failure_content
+
+    events = read_log_events(log_path)
+    tool_events = [event for event in events if event["event"] == "tool_call"]
+    assert len(tool_events) == 1
+    assert tool_events[0]["tool"] == "get_order"
+    assert tool_events[0]["ok"] is False
+    assert tool_events[0]["ms"] >= 0
+    assert summary_errors_ok(log_path)
+
+
+def summary_errors_ok(log_path: Path) -> bool:
+    summary = summarize_logs(log_path)
+    return summary["tool_errors"] == 1
+
+
+def test_R28b_chat_continues_after_tool_error(tmp_path: Path, monkeypatch) -> None:
+    log_path = tmp_path / "copilot.jsonl"
+    store = _store()
+
+    def broken_get_order(order_id: str):
+        raise RuntimeError("store unavailable")
+
+    monkeypatch.setattr(store, "get_order", broken_get_order)
+    model = FakeChatModel(
+        [
+            {"tool_call": {"name": "get_order", "args": {"order_id": "QB-1001"}}},
+            "Sorry, that lookup failed. Shall I create a ticket?",
+            {
+                "tool_call": {
+                    "name": "create_ticket",
+                    "args": {
+                        "summary": "Order lookup failed for QB-1001",
+                        "category": "order_status",
+                        "priority": "normal",
+                    },
+                }
+            },
+            "Ticket T-0001 has been created.",
+        ]
+    )
+    agent = build_agent(model, store, log_path=log_path)
+
+    first = agent.invoke(
+        {"messages": [{"role": "user", "content": "Where is QB-1001?"}]},
+        config={"configurable": {"thread_id": "thread-r28b"}},
+    )
+    second = agent.invoke(
+        {"messages": [{"role": "user", "content": "Yes, please create the ticket."}]},
+        config={"configurable": {"thread_id": "thread-r28b"}},
+    )
+
+    assert first["messages"][-1].content.startswith("Sorry, that lookup failed")
+    assert second["messages"][-1].content == "Ticket T-0001 has been created."
+    tickets = store.list_tickets()
+    assert len(tickets) == 1
+    assert tickets[0]["ticket_id"] == "T-0001"
+
+    summary = summarize_logs(log_path)
+    assert summary["tool_calls"] == 2
+    assert summary["tool_errors"] == 1
+    tool_events = [event for event in read_log_events(log_path) if event["event"] == "tool_call"]
+    by_tool = {event["tool"]: event for event in tool_events}
+    assert by_tool["get_order"]["ok"] is False
+    assert by_tool["create_ticket"]["ok"] is True
+
+
+def test_R34a_ticket_failure_is_reported_and_chat_continues(
+    tmp_path: Path, monkeypatch
+) -> None:
+    log_path = tmp_path / "copilot.jsonl"
+    store = _store()
+
+    def broken_create_ticket(summary: str, category: str, priority: str, order_id=None):
+        raise RuntimeError("ticket service is down")
+
+    monkeypatch.setattr(store, "create_ticket", broken_create_ticket)
+    model = FakeChatModel(
+        [
+            {
+                "tool_call": {
+                    "name": "create_ticket",
+                    "args": {
+                        "summary": "Customer needs a call back",
+                        "category": "complaint",
+                        "priority": "high",
+                    },
+                }
+            },
+            "Sorry, ticket creation failed. I can still help with your question.",
+            "I am still here to help.",
+        ]
+    )
+    agent = build_agent(model, store, log_path=log_path)
+
+    first = agent.invoke(
+        {"messages": [{"role": "user", "content": "Please make a ticket"}]},
+        config={"configurable": {"thread_id": "thread-r34a"}},
+    )
+
+    tool_messages = _tool_messages(first)
+    assert len(tool_messages) == 1
+    failure_content = tool_messages[0].content.lower()
+    assert "ticket" in failure_content
+    assert "failed" in failure_content or "could not be created" in failure_content
+    assert "T-0001" not in tool_messages[0].content
+    assert first["messages"][-1].content.startswith("Sorry, ticket creation failed")
+    assert store.list_tickets() == []
+
+    events = read_log_events(log_path)
+    tool_events = [event for event in events if event["event"] == "tool_call"]
+    assert len(tool_events) == 1
+    assert tool_events[0]["tool"] == "create_ticket"
+    assert tool_events[0]["ok"] is False
+    assert summarize_logs(log_path)["tool_errors"] == 1
+
+    # The chat continues with the next message.
+    second = agent.invoke(
+        {"messages": [{"role": "user", "content": "Can you still answer a product question?"}]},
+        config={"configurable": {"thread_id": "thread-r34a"}},
+    )
+    assert second["messages"][-1].content == "I am still here to help."
+
+    # A ticket tool that returns an error result (not only an exception) is logged ok false.
+    store2 = _store()
+
+    def refusing_create_ticket(summary: str, category: str, priority: str, order_id=None):
+        return {"ok": False, "error": "Tickets are unavailable right now."}
+
+    monkeypatch.setattr(store2, "create_ticket", refusing_create_ticket)
+    log2 = tmp_path / "copilot2.jsonl"
+    model2 = FakeChatModel(
+        [
+            {
+                "tool_call": {
+                    "name": "create_ticket",
+                    "args": {
+                        "summary": "Customer needs a call back",
+                        "category": "complaint",
+                        "priority": "high",
+                    },
+                }
+            },
+            "Sorry, ticket creation failed because tickets are unavailable.",
+        ]
+    )
+    agent2 = build_agent(model2, store2, log_path=log2)
+    result2 = agent2.invoke(
+        {"messages": [{"role": "user", "content": "Please make a ticket"}]},
+        config={"configurable": {"thread_id": "thread-r34a-second"}},
+    )
+    refusal = json.loads(_tool_messages(result2)[0].content)
+    assert refusal["ok"] is False
+    assert "ticket_id" not in refusal
+    tool_events2 = [event for event in read_log_events(log2) if event["event"] == "tool_call"]
+    assert tool_events2[0]["ok"] is False
