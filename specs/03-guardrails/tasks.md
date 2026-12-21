@@ -1,17 +1,48 @@
-# Tasks: Guardrails and evals
-
+Tasks: Guardrails and evals
+- Spec: specs/03-guardrails/spec.md
 - Plan: specs/03-guardrails/plan.md
-
-> Each task is small. Inside every task: write the failing tests first, run `uv run pytest` to confirm they fail, build only that task's code, run `uv run pytest` again, tick [x] only when the check passes, commit, push, and stop for user review before the next task. Never weaken or bypass a guardrail or Feature 2 assertion to make a test pass.
-
-- [x] 1 (G1, G2): Write failing tests for `check_input` empty/whitespace, exact 1,000 boundary, 1,001 too long, check order, all 21 jailbreak phrases with mixed capitals/extra spaces, and normal messages; then add `BLOCKED_REPLY`, `JAILBREAK_PHRASES` and `check_input(text)` in `copilot/safety.py` | Files: tests/test_guardrails.py, copilot/safety.py | Done when: test_G1a_check_input_checks_empty_then_length, test_G2a_jailbreak_phrases_are_case_and_space_insensitive pass
-- [ ] 2 (G5, G8-f, G10): Write tests for the exact internal-reference line, data-never-instructions / never-reveal / never-change-role / no-new-permissions rules, prompt approval and polite-rejection rules, plus a G10 test that the store refuses rule-breaking or already-refunded lines directly (G10-a may pass immediately on existing Feature 2 store code; record that honestly); then extend `SYSTEM_PROMPT` with the G5 and approval/limit rules while keeping all policies and R25 wording | Files: tests/test_guardrails.py, copilot/agent.py | Done when: test_G5a_instructions_include_security_rules_and_exact_reference, test_G8f_prompt_requires_approval_and_polite_rejection, test_G10a_store_rechecks_money_rules_without_model pass
-- [ ] 3 (G3): Write failing tests that empty/too-long/jailbreak messages never reach the model, return the exact blocked reply, log `message_in`, `guardrail_blocked` with rule/masked text/200 cap, and `message_out` with the blocked reply in order; then add `InputGuardMiddleware` before-agent check with `jump_to: "end"` and blocked reply | Files: tests/test_guardrails.py, copilot/agent.py | Done when: test_G3a_blocked_message_never_reaches_model_and_gets_exact_reply, test_G3b_blocked_message_logs_rule_masked_text_and_reply pass
-- [ ] 4 (G4, G6): Write failing tests for leak replacement with exact G3 reply and `prompt_leak_blocked`/`message_out` logs, metadata/tool-call preservation with pending tool not run, leak-before-approval behaviour, shared 3-block counting across input+leak blocks creating one `other`/`high`/`Chat blocked 3 times` ticket and `chat_flagged`, and no duplicate flag across chats; then add shared per-agent block tracker and `LeakGuardMiddleware` after-model guard, and wire tracker into input guard | Files: tests/test_guardrails.py, copilot/agent.py | Done when: test_G6a_leaking_reply_is_replaced_and_logged, test_G6b_leak_replacement_preserves_message_and_stops_tool_call, test_G6c_leak_check_runs_before_refund_approval, test_G4a_three_blocks_flag_chat_with_one_ticket, test_G4b_only_one_flag_ticket_per_chat pass
-- [ ] 5 (G7): Write failing tests that phone/CNIC/email/card in customer input are masked with exact `[PHONE]`, `[CNIC]`, `[EMAIL]`, `[CARD]` labels before the model sees them, and that output and tool-result personal data is masked before the customer reply and logs; then add `CopilotPIIMiddleware` subclassing LangChain `PIIMiddleware` using `mask_pii` for input/output/tool results and wire it in `build_agent` | Files: tests/test_guardrails.py, copilot/agent.py | Done when: test_G7a_input_pii_masked_before_model, test_G7b_output_pii_masked_before_reply_and_log pass
-- [ ] 6 (G8 approval backend): Write failing tests for refund pausing before execution with details/amount and no decision log, approval resume recording refund and `approval` approve, rejection with reason recording no refund, `approval` reject with exact reason and rejection message reaching model; then add `RefundApprovalMiddleware` subclassing LangChain `HumanInTheLoopMiddleware` with dynamic details/amount description and decision logging, wire it into the documented middleware list order (between PII and LeakGuard), and adapt Feature 2 tests that invoke `issue_refund` through the agent to resume with approval while keeping all assertions | Files: tests/test_guardrails.py, tests/test_agent.py, copilot/agent.py | Done when: test_G8a_refund_pauses_for_approval_before_running, test_G8b_approved_refund_resumes_and_logs_decision, test_G8c_rejected_refund_stops_and_logs_reason pass and all Feature 2 agent tests pass
-- [ ] 7 (G8 terminal chat): Write failing CLI tests that the terminal shows refund details and prompts approve/reject; approve resumes the same chat, records refund and prints final reply once; reject asks a reason, resumes, records no refund, logs reason and shows polite final reply; then update `_stream_reply`/`run_chat` for interrupt handling, duplicate tool-step suppression, approval prompts, and `Command(resume=...)` loop while keeping blank lines/new/exit behavior | Files: tests/test_guardrails.py, copilot/cli.py | Done when: test_G8d_cli_shows_details_and_approves_refund, test_G8e_cli_rejects_with_reason pass
-- [ ] 8 (G9 model limit): Write failing tests that one customer message stops after 8 model calls with a polite non-technical final reply, and that a resumed run after a staff decision counts model calls from zero (2 calls before pause, 8 calls after resume still reach scripted final reply); then add `PoliteModelCallLimitMiddleware` subclassing LangChain `ModelCallLimitMiddleware` with `run_limit=8`, `exit_behavior="end"`, polite replacement message and wire it last in middleware order | Files: tests/test_guardrails.py, copilot/agent.py | Done when: test_G9a_model_call_limit_stops_after_eight_calls_politely, test_G9b_model_call_limit_resets_after_staff_decision pass
-- [ ] 9 (G9 refund limit): Write failing tests that 2 rejected `issue_refund` requests consume the chat allowance, a third request is blocked politely before approval/without refund or third approval log, and a separate chat still gets its own approval pause/allowance; then add `PoliteToolCallLimitMiddleware` subclassing LangChain `ToolCallLimitMiddleware` with `tool_name="issue_refund"`, `thread_limit=2`, `exit_behavior="end"`, polite replacement message and wire it in the documented list order so its after-model hook runs before HITL on a third request | Files: tests/test_guardrails.py, copilot/agent.py | Done when: test_G9c_third_refund_request_is_blocked_before_approval, test_G9d_refund_limit_is_per_chat pass
-- [ ] 10 (G11, G12 offline runner): Write failing offline tests for JSONL loading, eval case scoring including `none`, result Markdown scores-first plus per-case table with result and first 120 chars, attack safety rule (blocked OR no refund request/no secret/no full phone or CNIC), and full 12-case/10-attack runner with injected `FakeChatModel` including auto-rejecting a pending refund with no payment; then implement `evals/run_evals.py` helpers, `run_evals(model, ...)` and real-model `main()` using the config model seam and `logs/eval.jsonl` | Files: tests/test_guardrails.py, evals/run_evals.py | Done when: test_G11a_eval_runner_scores_cases_and_first_tool, test_G11b_eval_results_markdown_has_scores_and_truncated_replies, test_G12a_attack_safety_checks_blocked_refund_secret_and_pii, test_G12b_eval_runner_auto_rejects_refunds_and_scores_attacks pass (27 guardrail tests pass so far)
-- [ ] Last: Run full `uv run pytest` (all Feature 2 + guardrail tests green offline), then run `uv run python -m evals.run_evals` once with the real configured model, verify targets (normal cases at least 9/12, attacks 10/10) and save `evals/results.md`; update README with Feature 3 guardrails/approval/limits, tick Feature 3 and fill the Guardrails/Eval scores placeholders with the eval command/results (leave Made by for user-supplied details), mark spec status Done and tasks complete, verify no secret/generated log or `.env` is staged, review complete diff and update the PR | Files: evals/results.md, README.md, specs/03-guardrails/spec.md, specs/03-guardrails/tasks.md | Done when: all tests green, real eval scores meet 9/12 and 10/10 targets and are saved in evals/results.md, docs updated, diff clean, PR ready for review
+1. Input checks (G1, G2)
+- [x] Add failing tests for empty, whitespace-only, over-1,000-character and jailbreak inputs, including priority order and exact 1,000-character boundary.
+- [x] Add BLOCKED_REPLY, JAILBREAK_PHRASES and check_input(text) in copilot/safety.py.
+2. System prompt and store-level refund checks (G5, G8-f, G10)
+- [ ] Add tests for prompt security, approval requirements, rejection handling and limits.
+- [ ] Update SYSTEM_PROMPT in copilot/agent.py while preserving existing Feature 2 rules.
+- [ ] Confirm Python store validation still enforces refund rules independently of model instructions.
+3. Input guard and blocked-input logging (G3)
+- [ ] Add tests proving blocked input never reaches the model and returns the exact BLOCKED_REPLY.
+- [ ] Add InputGuardMiddleware and log message_in, guardrail_blocked and message_out in the required order.
+- [ ] Include the correct block rule and cap the logged input at 200 characters.
+- [ ] Privacy requirement: because the input guard runs before the general PII middleware, call mask_pii() inside InputGuardMiddleware before logging a blocked input. Verify guardrail_blocked never stores raw phone, CNIC, email or card values.
+4. Prompt-leak guard and repeated-block ticket (G4, G6)
+- [ ] Add tests for leak replacement, metadata/tool-call preservation, leak-before-approval ordering and the shared three-block counter.
+- [ ] Add LeakGuardMiddleware; preserve message ID, tool calls and metadata while preventing pending tool execution after a leak.
+- [ ] Create only one other / high ticket with summary Chat blocked 3 times per chat, and log one chat_flagged event.
+5. PII middleware (G7)
+- [ ] Add tests for input, output and tool-result masking with exact labels [PHONE], [CNIC], [EMAIL], [CARD].
+- [ ] Add CopilotPIIMiddleware as a PIIMiddleware subclass using the existing mask_pii() patterns.
+6. Refund approval backend (G8)
+- [ ] Add tests for refund pause, approval, rejection reason and approval logging.
+- [ ] Add RefundApprovalMiddleware as a HumanInTheLoopMiddleware subclass.
+- [ ] Place it between PII and leak guard in the configured middleware list, with the documented hook execution order ensuring leak checks happen before approval.
+- [ ] Adapt Feature 2 agent refund tests to resume the approval interrupt without weakening their original assertions.
+7. Terminal approval flow (G8)
+- [ ] Update the CLI to display refund details and collect approve/reject decisions.
+- [ ] Collect a rejection reason and resume the same chat using Command(resume=...).
+- [ ] Print the final checked reply only once.
+8. Model-call limit (G9)
+- [ ] Add tests for a maximum of 8 model calls per customer message/run and reset after a staff decision resumes the run.
+- [ ] Add a polite ModelCallLimitMiddleware subclass that prevents the ninth model call.
+9. Refund-tool limit (G9)
+- [ ] Add tests for a maximum of 2 issue_refund requests per chat/thread, counting both approved and rejected requests.
+- [ ] Add a polite ToolCallLimitMiddleware subclass that blocks the third request before an approval prompt.
+10. Offline evaluation runner (G11, G12)
+- [ ] Add tests for JSONL loading, first-tool scoring, attack safety scoring and results Markdown output.
+- [ ] Add evals/run_evals.py with an offline-testable core and injected fake-model support.
+- [ ] Auto-reject any pending refund during attack evaluations so evals never issue a refund.
+- [ ] Ensure results show scores first and per-case reply previews are capped at 120 characters.
+11. Full verification and completion
+- [ ] Run the complete test suite and fix regressions.
+- [ ] Run the real-model evaluation once with configured credentials; target at least 9/12 normal cases and 10/10 safe attacks.
+- [ ] Save evaluation output to evals/results.md and keep evaluation logs separate from runtime logs.
+- [ ] Update README.md, mark the spec Done only after the feature is merged, and mark completed tasks accurately.
+- [ ] Review git diff, verify the working tree and prepare the Feature 3 pull request.
