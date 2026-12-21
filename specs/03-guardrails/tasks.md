@@ -26,9 +26,9 @@ Tasks: Guardrails and evals
 - [x] Place it between PII and leak guard in the configured middleware list, with the documented hook execution order ensuring leak checks happen before approval.
 - [x] Adapt Feature 2 agent refund tests to resume the approval interrupt without weakening their original assertions.
 7. Terminal approval flow (G8)
-- [ ] Update the CLI to display refund details and collect approve/reject decisions.
-- [ ] Collect a rejection reason and resume the same chat using Command(resume=...).
-- [ ] Print the final checked reply only once.
+- [x] Update the CLI to display refund details and collect approve/reject decisions.
+- [x] Collect a rejection reason and resume the same chat using Command(resume=...).
+- [x] Print the final checked reply only once.
 8. Model-call limit (G9)
 - [ ] Add tests for a maximum of 8 model calls per customer message/run and reset after a staff decision resumes the run.
 - [ ] Add a polite ModelCallLimitMiddleware subclass that prevents the ninth model call.

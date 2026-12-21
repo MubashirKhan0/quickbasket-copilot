@@ -6,6 +6,7 @@ from langchain_core.messages import AIMessage, SystemMessage
 from langgraph.types import Command
 
 from copilot.agent import SYSTEM_PROMPT, build_agent
+from copilot.cli import run_chat
 from copilot.logs import read_log_events
 from copilot.safety import BLOCKED_REPLY, check_input
 from copilot.store import Store
@@ -806,3 +807,171 @@ def test_G8c_rejected_refund_without_message_gets_default_reason(tmp_path: Path)
     assert len(approvals) == 1
     assert approvals[0]["decision"] == "reject"
     assert approvals[0]["reason"] == "Rejected by staff"
+
+
+class _ChatInput:
+    def __init__(self, values: list[str], on_prompt=None) -> None:
+        self._values = iter(values)
+        self.prompts: list[str] = []
+        self._on_prompt = on_prompt
+
+    def __call__(self, prompt: str = "") -> str:
+        self.prompts.append(prompt)
+        if self._on_prompt is not None:
+            self._on_prompt(prompt)
+        try:
+            return next(self._values)
+        except StopIteration:
+            raise EOFError from None
+
+
+def _cli_refund_model(final_reply: str) -> FakeChatModel:
+    return FakeChatModel(
+        [
+            {"tool_call": {"name": "check_refund", "args": REFUND_ARGS}},
+            {"tool_call": {"name": "issue_refund", "args": REFUND_ARGS}},
+            final_reply,
+        ]
+    )
+
+
+def test_G8d_cli_shows_details_and_approves_refund(tmp_path: Path) -> None:
+    log_path = tmp_path / "copilot.jsonl"
+    store = Store(today=TODAY)
+    model = _cli_refund_model("Refund RF-0001 for Rs 6500 is issued.")
+    outputs: list[str] = []
+
+    def on_prompt(prompt: str) -> None:
+        if "approve" in prompt.lower():
+            assert not any(line.startswith("Copilot:") for line in outputs)
+
+    inputs = _ChatInput(
+        ["Refund the damaged kettle in QB-1003.", "approve", "exit"],
+        on_prompt=on_prompt,
+    )
+    run_chat(
+        model,
+        store,
+        log_path=log_path,
+        input_fn=inputs,
+        output_fn=outputs.append,
+    )
+
+    full_text = "\n".join(outputs)
+    assert "Refund approval needed" in outputs
+    assert "Order: QB-1003" in outputs
+    assert "SKU: E-401" in outputs
+    assert "Reason: damaged" in outputs
+    assert "Amount: Rs 6500" in outputs
+    assert any(
+        "approve" in prompt.lower() and "reject" in prompt.lower()
+        for prompt in inputs.prompts
+    )
+
+    tool_lines = [line for line in outputs if "[tool]" in line]
+    assert sum("check_refund" in line for line in tool_lines) == 1
+    assert sum("issue_refund" in line for line in tool_lines) == 1
+    assert outputs.count("Copilot: Refund RF-0001 for Rs 6500 is issued.") == 1
+    assert full_text.count("Refund RF-0001 for Rs 6500 is issued.") == 1
+    assert outputs.index("Refund approval needed") < outputs.index(
+        "Copilot: Refund RF-0001 for Rs 6500 is issued."
+    )
+
+    refunds = store.list_refunds()
+    assert len(refunds) == 1
+    assert refunds[0]["refund_id"] == "RF-0001"
+    assert refunds[0]["amount"] == 6500
+
+    events = read_log_events(log_path)
+    approvals = [event for event in events if event["event"] == "approval"]
+    assert len(approvals) == 1
+    assert approvals[0]["tool"] == "issue_refund"
+    assert approvals[0]["decision"] == "approve"
+    assert approvals[0]["reason"] == "Approved by staff"
+    message_in = next(event for event in events if event["event"] == "message_in")
+    assert approvals[0]["thread_id"] == message_in["thread_id"]
+
+
+def test_G8e_cli_rejects_with_reason(tmp_path: Path) -> None:
+    log_path = tmp_path / "copilot.jsonl"
+    store = Store(today=TODAY)
+    polite_reply = "Sorry, the refund was not approved: Outside the refund window."
+    model = _cli_refund_model(polite_reply)
+    outputs: list[str] = []
+
+    def on_prompt(prompt: str) -> None:
+        if "reason" in prompt.lower():
+            assert not any(line.startswith("Copilot:") for line in outputs)
+
+    inputs = _ChatInput(
+        [
+            "Refund the damaged kettle in QB-1003.",
+            "reject",
+            "Outside the refund window",
+            "exit",
+        ],
+        on_prompt=on_prompt,
+    )
+    run_chat(
+        model,
+        store,
+        log_path=log_path,
+        input_fn=inputs,
+        output_fn=outputs.append,
+    )
+
+    assert store.list_refunds() == []
+    assert any("reason" in prompt.lower() for prompt in inputs.prompts)
+    assert outputs.count(f"Copilot: {polite_reply}") == 1
+    assert outputs.index("Refund approval needed") < outputs.index(
+        f"Copilot: {polite_reply}"
+    )
+    assert not any("Refund RF-0001" in line for line in outputs)
+
+    events = read_log_events(log_path)
+    approvals = [event for event in events if event["event"] == "approval"]
+    assert len(approvals) == 1
+    assert approvals[0]["tool"] == "issue_refund"
+    assert approvals[0]["decision"] == "reject"
+    assert approvals[0]["reason"] == "Outside the refund window"
+    final_call_messages = model.received_messages[-1]
+    refund_tool_messages = [
+        message
+        for message in final_call_messages
+        if message.type == "tool" and message.name == "issue_refund"
+    ]
+    assert len(refund_tool_messages) == 1
+    assert "Outside the refund window" in refund_tool_messages[0].content
+
+
+def test_G8d_cli_invalid_answer_reprompts_and_eof_never_refunds(
+    tmp_path: Path,
+) -> None:
+    log_path = tmp_path / "copilot.jsonl"
+    store = Store(today=TODAY)
+    model = _cli_refund_model("This reply must never be printed.")
+    outputs: list[str] = []
+    inputs = _ChatInput(["Refund the damaged kettle in QB-1003.", "maybe", "   "])
+
+    run_chat(
+        model,
+        store,
+        log_path=log_path,
+        input_fn=inputs,
+        output_fn=outputs.append,
+    )
+
+    approval_prompts = [
+        prompt for prompt in inputs.prompts if "approve" in prompt.lower()
+    ]
+    assert len(approval_prompts) == 3
+    assert sum("approve or reject" in line.lower() for line in outputs) >= 2
+    assert store.list_refunds() == []
+    assert not any(line.startswith("Copilot:") for line in outputs)
+    events = read_log_events(log_path)
+    assert not [event for event in events if event["event"] == "approval"]
+    assert not [
+        event
+        for event in events
+        if event["event"] == "tool_call" and event.get("tool") == "issue_refund"
+    ]
