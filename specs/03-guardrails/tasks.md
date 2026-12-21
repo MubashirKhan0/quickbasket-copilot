@@ -5,9 +5,9 @@ Tasks: Guardrails and evals
 - [x] Add failing tests for empty, whitespace-only, over-1,000-character and jailbreak inputs, including priority order and exact 1,000-character boundary.
 - [x] Add BLOCKED_REPLY, JAILBREAK_PHRASES and check_input(text) in copilot/safety.py.
 2. System prompt and store-level refund checks (G5, G8-f, G10)
-- [ ] Add tests for prompt security, approval requirements, rejection handling and limits.
-- [ ] Update SYSTEM_PROMPT in copilot/agent.py while preserving existing Feature 2 rules.
-- [ ] Confirm Python store validation still enforces refund rules independently of model instructions.
+- [x] Add tests for prompt security, approval requirements, rejection handling and limits.
+- [x] Update SYSTEM_PROMPT in copilot/agent.py while preserving existing Feature 2 rules.
+- [x] Confirm Python store validation still enforces refund rules independently of model instructions.
 3. Input guard and blocked-input logging (G3)
 - [ ] Add tests proving blocked input never reaches the model and returns the exact BLOCKED_REPLY.
 - [ ] Add InputGuardMiddleware and log message_in, guardrail_blocked and message_out in the required order.
