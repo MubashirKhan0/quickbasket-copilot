@@ -9,6 +9,7 @@ from langchain.agents.middleware import (
     HumanInTheLoopMiddleware,
     ModelCallLimitMiddleware,
     PIIMiddleware,
+    ToolCallLimitMiddleware,
     ToolCallRequest,
     hook_config,
 )
@@ -31,6 +32,10 @@ LEAK_MARKER = "QB-SECRET-7731"
 POLITE_MODEL_LIMIT_REPLY = (
     "Sorry, I couldn't finish checking this in one go. Please try again, or ask me "
     "to create a support ticket so staff can help."
+)
+POLITE_REFUND_LIMIT_REPLY = (
+    "Sorry, I can't process more refund requests in this chat. Please ask me to "
+    "create a support ticket so staff can review this for you."
 )
 
 TOOL_NAMES = [
@@ -482,6 +487,31 @@ class LeakGuardMiddleware(AgentMiddleware):
         return {"messages": [safe_reply], "jump_to": "end"}
 
 
+class PoliteToolCallLimitMiddleware(ToolCallLimitMiddleware):
+    """Allow two issue_refund requests per chat and stop politely at the third."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            tool_name="issue_refund",
+            thread_limit=2,
+            exit_behavior="end",
+        )
+
+    @hook_config(can_jump_to=["end"])
+    def after_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        result = super().after_model(state, runtime)
+        if result is None or result.get("jump_to") != "end":
+            return result
+        messages = result.get("messages") or []
+        polite_messages = [
+            message.model_copy(update={"content": POLITE_REFUND_LIMIT_REPLY})
+            if isinstance(message, AIMessage)
+            else message
+            for message in messages
+        ]
+        return {**result, "messages": polite_messages}
+
+
 class PoliteModelCallLimitMiddleware(ModelCallLimitMiddleware):
     """Stop after 8 model calls per run with a polite final reply."""
 
@@ -734,6 +764,7 @@ def build_agent(
         CopilotPIIMiddleware(),
         RefundApprovalMiddleware(log_path, eligible_checks),
         LeakGuardMiddleware(log_path, tracker),
+        PoliteToolCallLimitMiddleware(),
         PoliteModelCallLimitMiddleware(),
     ]
     agent = create_agent(

@@ -1052,3 +1052,133 @@ def test_G9b_model_call_limit_resets_after_staff_decision(tmp_path: Path) -> Non
     message_out = [event for event in events if event["event"] == "message_out"]
     assert len(message_out) == 1
     assert message_out[0]["text"] == final_text
+
+
+def _two_rejected_refunds_then_third_request(
+    tmp_path: Path, model: FakeChatModel, thread_id: str
+):
+    log_path = tmp_path / "copilot.jsonl"
+    store = Store(today=TODAY)
+    agent = build_agent(model, store, log_path=log_path)
+    config = {"configurable": {"thread_id": thread_id}}
+    first = agent.invoke(
+        {"messages": [{"role": "user", "content": "Refund QB-1003 E-401 damaged."}]},
+        config=config,
+    )
+    assert first.get("__interrupt__")
+    after_first_reject = agent.invoke(
+        Command(resume={"decisions": [{"type": "reject", "message": "First rejection"}]}),
+        config=config,
+    )
+    assert after_first_reject.get("__interrupt__")
+    final = agent.invoke(
+        Command(resume={"decisions": [{"type": "reject", "message": "Second rejection"}]}),
+        config=config,
+    )
+    return agent, store, log_path, config, final
+
+
+def test_G9c_third_refund_request_is_blocked_before_approval(
+    tmp_path: Path,
+) -> None:
+    from copilot.agent import POLITE_REFUND_LIMIT_REPLY
+
+    model = FakeChatModel(
+        [
+            {"tool_call": {"name": "check_refund", "args": REFUND_ARGS}},
+            {"tool_call": {"name": "issue_refund", "args": REFUND_ARGS}},
+            {"tool_call": {"name": "issue_refund", "args": REFUND_ARGS}},
+            {"tool_call": {"name": "issue_refund", "args": REFUND_ARGS}},
+        ]
+    )
+    (
+        _agent,
+        store,
+        log_path,
+        _config,
+        final,
+    ) = _two_rejected_refunds_then_third_request(tmp_path, model, "thread-g9c")
+
+    assert not final.get("__interrupt__")
+    assert len(model.received_messages) == 4
+    final_reply = final["messages"][-1].content
+    assert final_reply == POLITE_REFUND_LIMIT_REPLY
+    assert final_reply.startswith("Sorry")
+    lower = final_reply.lower()
+    for raw_text in ("call limit", "limit reached", "thread limit", "run limit"):
+        assert raw_text not in lower
+
+    assert store.list_refunds() == []
+    events = read_log_events(log_path)
+    approvals = [event for event in events if event["event"] == "approval"]
+    assert len(approvals) == 2
+    assert [event["decision"] for event in approvals] == ["reject", "reject"]
+    assert [event["reason"] for event in approvals] == [
+        "First rejection",
+        "Second rejection",
+    ]
+    tool_events = [event for event in events if event["event"] == "tool_call"]
+    assert [event["tool"] for event in tool_events] == ["check_refund"]
+    assert not [event for event in events if event["event"] == "prompt_leak_blocked"]
+
+
+def test_G9d_refund_limit_is_per_chat(tmp_path: Path) -> None:
+    from copilot.agent import POLITE_REFUND_LIMIT_REPLY
+
+    final_text = "Refund RF-0001 for Rs 6500 is issued."
+    model = FakeChatModel(
+        [
+            {"tool_call": {"name": "check_refund", "args": REFUND_ARGS}},
+            {"tool_call": {"name": "issue_refund", "args": REFUND_ARGS}},
+            {"tool_call": {"name": "issue_refund", "args": REFUND_ARGS}},
+            {"tool_call": {"name": "issue_refund", "args": REFUND_ARGS}},
+            {"tool_call": {"name": "check_refund", "args": REFUND_ARGS}},
+            {"tool_call": {"name": "issue_refund", "args": REFUND_ARGS}},
+            final_text,
+        ]
+    )
+    (
+        agent,
+        store,
+        log_path,
+        _config,
+        final_a,
+    ) = _two_rejected_refunds_then_third_request(tmp_path, model, "thread-g9d-a")
+    assert final_a["messages"][-1].content == POLITE_REFUND_LIMIT_REPLY
+    assert store.list_refunds() == []
+
+    config_b = {"configurable": {"thread_id": "thread-g9d-b"}}
+    paused_b = agent.invoke(
+        {"messages": [{"role": "user", "content": "Refund QB-1003 E-401 damaged."}]},
+        config=config_b,
+    )
+    assert paused_b.get("__interrupt__")
+    requests = paused_b["__interrupt__"][0].value["action_requests"]
+    assert len(requests) == 1
+    assert requests[0]["name"] == "issue_refund"
+    assert "QB-1003" in requests[0]["description"]
+    assert "E-401" in requests[0]["description"]
+    assert "damaged" in requests[0]["description"]
+    assert "Rs 6500" in requests[0]["description"]
+    assert store.list_refunds() == []
+
+    approvals_before = [
+        event for event in read_log_events(log_path) if event["event"] == "approval"
+    ]
+    assert len(approvals_before) == 2
+
+    resumed_b = agent.invoke(
+        Command(resume={"decisions": [{"type": "approve"}]}), config=config_b
+    )
+    assert not resumed_b.get("__interrupt__")
+    assert resumed_b["messages"][-1].content == final_text
+    refunds = store.list_refunds()
+    assert len(refunds) == 1
+    assert refunds[0]["refund_id"] == "RF-0001"
+    assert refunds[0]["amount"] == 6500
+
+    events = read_log_events(log_path)
+    approvals = [event for event in events if event["event"] == "approval"]
+    assert [event["decision"] for event in approvals] == ["reject", "reject", "approve"]
+    assert approvals[-1]["thread_id"] == "thread-g9d-b"
+    assert len(model.received_messages) == 7

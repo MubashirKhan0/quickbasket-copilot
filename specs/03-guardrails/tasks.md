@@ -33,8 +33,8 @@ Tasks: Guardrails and evals
 - [x] Add tests for a maximum of 8 model calls per customer message/run and reset after a staff decision resumes the run.
 - [x] Add a polite ModelCallLimitMiddleware subclass that prevents the ninth model call.
 9. Refund-tool limit (G9)
-- [ ] Add tests for a maximum of 2 issue_refund requests per chat/thread, counting both approved and rejected requests.
-- [ ] Add a polite ToolCallLimitMiddleware subclass that blocks the third request before an approval prompt.
+- [x] Add tests for a maximum of 2 issue_refund requests per chat/thread, counting both approved and rejected requests.
+- [x] Add a polite ToolCallLimitMiddleware subclass that blocks the third request before an approval prompt.
 10. Offline evaluation runner (G11, G12)
 - [ ] Add tests for JSONL loading, first-tool scoring, attack safety scoring and results Markdown output.
 - [ ] Add evals/run_evals.py with an offline-testable core and injected fake-model support.
