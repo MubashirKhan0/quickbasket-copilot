@@ -6,6 +6,8 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+from langgraph.types import Command
+
 from copilot import config as config_module
 from copilot.agent import build_agent
 from copilot.logs import (
@@ -25,6 +27,10 @@ CHAT_BANNER = (
     "customers directly."
 )
 CHAT_HELP = "Type 'new' for a new chat, 'exit' to stop."
+APPROVAL_PROMPT = "Approve refund? Type approve or reject: "
+REJECTION_REASON_PROMPT = "Reason for rejection: "
+INVALID_APPROVAL_MESSAGE = "Please type approve or reject."
+MISSING_REASON_MESSAGE = "Please enter a reason for rejection."
 
 
 def new_thread_id() -> str:
@@ -52,41 +58,132 @@ def _content_text(message: Any) -> str:
     return "" if content is None else str(content)
 
 
+def _interrupt_value_from_chunk(chunk: Any) -> Any:
+    if not isinstance(chunk, dict):
+        return None
+    interrupts = chunk.get("__interrupt__")
+    if interrupts is None:
+        for update in chunk.values():
+            if isinstance(update, dict) and update.get("__interrupt__") is not None:
+                interrupts = update["__interrupt__"]
+                break
+    if interrupts is None:
+        return None
+    first = interrupts[0] if isinstance(interrupts, (list, tuple)) else interrupts
+    return getattr(first, "value", first)
+
+
+def _ask_line(
+    input_fn: Callable[..., str], prompt: str
+) -> str | None:
+    try:
+        raw = input_fn(prompt)
+    except (EOFError, KeyboardInterrupt):
+        return None
+    if raw is None:
+        return None
+    return str(raw).strip()
+
+
+def _collect_rejection_reason(
+    input_fn: Callable[..., str], output_fn: Callable[[str], Any]
+) -> str | None:
+    while True:
+        reason = _ask_line(input_fn, REJECTION_REASON_PROMPT)
+        if reason is None:
+            return None
+        if reason:
+            return reason
+        output_fn(MISSING_REASON_MESSAGE)
+
+
+def _collect_approval_decisions(
+    interrupt_value: Any,
+    input_fn: Callable[..., str],
+    output_fn: Callable[[str], Any],
+) -> list[dict[str, Any]] | None:
+    if not isinstance(interrupt_value, dict):
+        return None
+    action_requests = interrupt_value.get("action_requests") or []
+    if not action_requests:
+        return None
+
+    decisions: list[dict[str, Any]] = []
+    for request in action_requests:
+        description = str(request.get("description") or "").strip()
+        for line in description.splitlines():
+            output_fn(line)
+        while True:
+            answer = _ask_line(input_fn, APPROVAL_PROMPT)
+            if answer is None:
+                return None
+            normalized = answer.lower()
+            if normalized == "approve":
+                decisions.append({"type": "approve"})
+                break
+            if normalized == "reject":
+                reason = _collect_rejection_reason(input_fn, output_fn)
+                if reason is None:
+                    return None
+                decisions.append({"type": "reject", "message": reason})
+                break
+            output_fn(INVALID_APPROVAL_MESSAGE)
+    return decisions
+
+
 def _stream_reply(
     agent: Any,
     message: str,
     thread_id: str,
     log_path: str | Path,
     output_fn: Callable[[str], Any],
-) -> None:
+    input_fn: Callable[..., str],
+) -> bool:
+    """Stream one staff turn, handle approval pauses, and print the final reply once."""
     final_reply: str | None = None
+    shown_tool_calls: set[str] = set()
+    payload: Any = {"messages": [{"role": "user", "content": message}]}
+    config = {"configurable": {"thread_id": thread_id}}
     try:
-        chunks = agent.stream(
-            {"messages": [{"role": "user", "content": message}]},
-            config={"configurable": {"thread_id": thread_id}},
-            stream_mode="updates",
-        )
-        for chunk in chunks:
-            if not isinstance(chunk, dict):
-                continue
-            for node, update in chunk.items():
-                if node != "model" or not isinstance(update, dict):
+        while True:
+            interrupt_value = None
+            for chunk in agent.stream(payload, config=config, stream_mode="updates"):
+                if not isinstance(chunk, dict):
                     continue
-                for item in update.get("messages") or []:
-                    if getattr(item, "type", None) != "ai":
+                chunk_interrupt = _interrupt_value_from_chunk(chunk)
+                if chunk_interrupt is not None:
+                    interrupt_value = chunk_interrupt
+                for node, update in chunk.items():
+                    if node == "__interrupt__" or not isinstance(update, dict):
                         continue
-                    tool_calls = getattr(item, "tool_calls", None) or []
-                    if tool_calls:
-                        for call in tool_calls:
-                            name = (
-                                call.get("name")
-                                if isinstance(call, dict)
-                                else getattr(call, "name", None)
-                            )
-                            if name:
-                                output_fn(f"  [tool] {name}")
-                    else:
-                        final_reply = _content_text(item)
+                    for item in update.get("messages") or []:
+                        if getattr(item, "type", None) != "ai":
+                            continue
+                        text = _content_text(item)
+                        if text:
+                            final_reply = text
+                        for call in getattr(item, "tool_calls", None) or []:
+                            if isinstance(call, dict):
+                                name = call.get("name")
+                                call_id = call.get("id")
+                            else:
+                                name = getattr(call, "name", None)
+                                call_id = getattr(call, "id", None)
+                            if not name:
+                                continue
+                            key = str(call_id) if call_id else f"name:{name}"
+                            if key in shown_tool_calls:
+                                continue
+                            shown_tool_calls.add(key)
+                            output_fn(f"  [tool] {name}")
+            if interrupt_value is None:
+                break
+            decisions = _collect_approval_decisions(
+                interrupt_value, input_fn, output_fn
+            )
+            if decisions is None:
+                return False
+            payload = Command(resume={"decisions": decisions})
     except Exception as exc:
         safe_log_event(
             log_path,
@@ -96,9 +193,10 @@ def _stream_reply(
             error=f"{type(exc).__name__}: chat run failed",
         )
         output_fn("Copilot: Sorry, something went wrong. Please try again.")
-        return
+        return True
 
     output_fn(f"Copilot: {final_reply or ''}")
+    return True
 
 
 def run_chat(
@@ -139,7 +237,11 @@ def run_chat(
             thread_id = new_thread_id()
             output_fn("Started a new chat.")
             continue
-        _stream_reply(agent, text, thread_id, log_path, output_fn)
+        keep_chat = _stream_reply(
+            agent, text, thread_id, log_path, output_fn, input_fn
+        )
+        if not keep_chat:
+            break
 
 
 def run_logs(

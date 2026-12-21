@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 from langchain_core.messages import SystemMessage
+from langgraph.types import Command
 
 from copilot.agent import SYSTEM_PROMPT, TOOL_NAMES, build_agent
 from copilot.cli import run_chat
@@ -33,6 +34,27 @@ def _call(agent, tmp_path: Path, script: list, thread_id: str = THREAD):
     agent_instance = build_agent(model, agent, log_path=tmp_path / "copilot.jsonl")
     result = _invoke(agent_instance, thread_id=thread_id)
     return result, model, agent_instance
+
+
+def _resume_refund_approvals(
+    agent_instance, result, thread_id: str = THREAD
+):
+    """Approve any pending refund approval interrupt and finish the run."""
+    while result.get("__interrupt__"):
+        interrupt_value = result["__interrupt__"][0].value
+        action_requests = interrupt_value.get("action_requests", [])
+        if not action_requests:
+            break
+        decisions = []
+        for request in action_requests:
+            if request.get("name") != "issue_refund":
+                raise AssertionError(f"Unexpected approval request: {request}")
+            decisions.append({"type": "approve"})
+        result = agent_instance.invoke(
+            Command(resume={"decisions": decisions}),
+            config={"configurable": {"thread_id": thread_id}},
+        )
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -133,7 +155,7 @@ def test_R24d_check_refund_tool_returns_eligibility_and_amount(tmp_path: Path) -
 
 def test_R24e_issue_refund_tool_records_refund(tmp_path: Path) -> None:
     store = _store()
-    result, _, _ = _call(
+    result, _, agent_instance = _call(
         store,
         tmp_path,
         [
@@ -160,6 +182,7 @@ def test_R24e_issue_refund_tool_records_refund(tmp_path: Path) -> None:
             "Refund RF-0001 for Rs 6500 is issued.",
         ],
     )
+    result = _resume_refund_approvals(agent_instance, result)
 
     tool_messages = _tool_messages(result)
     assert len(tool_messages) == 2
@@ -308,7 +331,8 @@ def test_R32a_invalid_tool_input_returns_validation_result_without_mutation(
     ]
     script = [{"tool_call": call} for call in calls] + ["All done."]
 
-    result, _, _ = _call(store, tmp_path, script)
+    result, _, agent_instance = _call(store, tmp_path, script)
+    result = _resume_refund_approvals(agent_instance, result)
 
     tool_messages = _tool_messages(result)
     assert len(tool_messages) == len(calls)
@@ -365,7 +389,7 @@ def test_R31a_chat_id_is_unique_and_shared_across_logs(tmp_path: Path) -> None:
 def test_R33a_issue_refund_requires_eligible_check_first(tmp_path: Path) -> None:
     log_path = tmp_path / "copilot.jsonl"
     store = _store()
-    result, _, _ = _call(
+    result, _, agent_instance = _call(
         store,
         tmp_path,
         [
@@ -382,6 +406,7 @@ def test_R33a_issue_refund_requires_eligible_check_first(tmp_path: Path) -> None
             "Sorry, the refund was blocked. I can create a ticket for you.",
         ],
     )
+    result = _resume_refund_approvals(agent_instance, result)
 
     payload = json.loads(_tool_messages(result)[0].content)
     assert payload["ok"] is False
@@ -433,6 +458,7 @@ def test_R33b_refused_refund_is_not_claimed_and_logged_false(
     )
     agent = build_agent(model, store, log_path=log_path)
     result = _invoke(agent)
+    result = _resume_refund_approvals(agent, result)
 
     tool_messages = _tool_messages(result)
     check_payload = json.loads(tool_messages[0].content)
