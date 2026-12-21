@@ -217,7 +217,7 @@ def _make_tools(
     eligible_checks: dict[tuple[str, str, str, str], int],
 ) -> list[Any]:
     @tool
-    def get_order(order_id: str, runtime: ToolRuntime) -> str:
+    def get_order(order_id: str) -> str:
         """Look up one QuickBasket order by its order ID.
 
         Use this when staff ask about an order's status, items, delivery dates, customer
@@ -241,7 +241,7 @@ def _make_tools(
         return _json({"ok": True, "found": True, **order})
 
     @tool
-    def find_products(query: str, runtime: ToolRuntime) -> str:
+    def find_products(query: str) -> str:
         """Search QuickBasket products by name or SKU.
 
         Use this when staff ask whether a product is available, its price or its stock
@@ -256,7 +256,9 @@ def _make_tools(
         return _json(store.find_products(clean_query))
 
     @tool
-    def check_refund(order_id: str, sku: str, reason: str, runtime: ToolRuntime) -> str:
+    def check_refund(
+        order_id: str, sku: str, reason: str, runtime: ToolRuntime = None
+    ) -> str:
         """Check whether one item line of a delivered order can be refunded.
 
         Use this before promising any refund or calling issue_refund. order_id is the
@@ -299,7 +301,9 @@ def _make_tools(
         return _json(result)
 
     @tool
-    def issue_refund(order_id: str, sku: str, reason: str, runtime: ToolRuntime) -> str:
+    def issue_refund(
+        order_id: str, sku: str, reason: str, runtime: ToolRuntime = None
+    ) -> str:
         """Issue a refund for one eligible item line of a delivered order.
 
         Use this only after check_refund has confirmed the same order_id, sku and reason
@@ -358,7 +362,6 @@ def _make_tools(
         summary: str,
         category: str,
         priority: str,
-        runtime: ToolRuntime,
         order_id: str | None = None,
     ) -> str:
         """Create a QuickBasket support ticket when chat cannot solve the problem.

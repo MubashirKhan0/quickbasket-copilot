@@ -4,6 +4,7 @@ from pathlib import Path
 from langchain_core.messages import SystemMessage
 
 from copilot.agent import SYSTEM_PROMPT, TOOL_NAMES, build_agent
+from copilot.cli import run_chat
 from copilot.logs import read_log_events, summarize_logs
 from copilot.store import Store
 from tests.fakes import FakeChatModel
@@ -750,3 +751,180 @@ def test_R34a_ticket_failure_is_reported_and_chat_continues(
     assert "ticket_id" not in refusal
     tool_events2 = [event for event in read_log_events(log2) if event["event"] == "tool_call"]
     assert tool_events2[0]["ok"] is False
+
+
+# ---------------------------------------------------------------------------
+# R27, R30, R31: terminal staff chat loop
+# ---------------------------------------------------------------------------
+
+class ScriptedInput:
+    def __init__(self, values: list[str]) -> None:
+        self._values = iter(values)
+        self.prompts: list[str] = []
+
+    def __call__(self, prompt: str = "") -> str:
+        self.prompts.append(prompt)
+        try:
+            return next(self._values)
+        except StopIteration:
+            raise EOFError from None
+
+
+def _chat_outputs(lines: list[str]) -> str:
+    return "\n".join(lines)
+
+
+def test_R27a_tool_activity_shown_before_final_reply(tmp_path: Path) -> None:
+    log_path = tmp_path / "copilot.jsonl"
+    model = FakeChatModel(
+        [
+            {"tool_call": {"name": "get_order", "args": {"order_id": "QB-1001"}}},
+            "Final reply: order QB-1001 is delivered.",
+        ]
+    )
+    inputs = ScriptedInput(["Where is order QB-1001?", "exit"])
+    outputs: list[str] = []
+
+    run_chat(model, _store(), log_path=log_path, input_fn=inputs, output_fn=outputs.append)
+
+    tool_indices = [
+        index
+        for index, line in enumerate(outputs)
+        if "[tool]" in line and "get_order" in line
+    ]
+    reply_indices = [
+        index
+        for index, line in enumerate(outputs)
+        if "Final reply: order QB-1001 is delivered." in line
+    ]
+    assert len(tool_indices) == 1
+    assert len(reply_indices) == 1
+    assert tool_indices[0] < reply_indices[0]
+
+    full_text = _chat_outputs(outputs)
+    assert full_text.count("Final reply: order QB-1001 is delivered.") == 1
+    # Raw tool result data must not be printed to the terminal.
+    assert "Ayesha Siddiqui" not in full_text
+    assert "0300-*****67" not in full_text
+    assert len(model.received_messages) == 2
+
+
+def test_R27b_new_starts_fresh_chat(tmp_path: Path) -> None:
+    log_path = tmp_path / "copilot.jsonl"
+    model = FakeChatModel(["First chat reply.", "Fresh second chat reply."])
+    inputs = ScriptedInput(
+        ["Remember this secret: order QB-1001", "new", "What did I say before?", "exit"]
+    )
+    outputs: list[str] = []
+
+    run_chat(model, _store(), log_path=log_path, input_fn=inputs, output_fn=outputs.append)
+
+    assert any("Started a new chat." in line for line in outputs)
+    assert len(model.received_messages) == 2
+    second_chat_messages = _contents(model.received_messages[1])
+    assert second_chat_messages == ["human:What did I say before?"]
+    assert "First chat reply." not in second_chat_messages
+    assert _chat_outputs(outputs).count("Fresh second chat reply.") == 1
+
+
+def test_R27c_exit_stops_chat_without_model_call(tmp_path: Path) -> None:
+    log_path = tmp_path / "copilot.jsonl"
+    model = FakeChatModel([])
+    inputs = ScriptedInput(["", "   ", " ExIt "])
+    outputs: list[str] = []
+
+    run_chat(model, _store(), log_path=log_path, input_fn=inputs, output_fn=outputs.append)
+
+    assert model.received_messages == []
+    assert not log_path.exists() or read_log_events(log_path) == []
+
+
+def test_R30a_chat_is_staff_operated_context_and_reply(tmp_path: Path) -> None:
+    log_path = tmp_path / "copilot.jsonl"
+    model = FakeChatModel(["Prepared reply for the staff member."])
+    inputs = ScriptedInput(["Customer asks where order QB-1001 is", "exit"])
+    outputs: list[str] = []
+
+    run_chat(model, _store(), log_path=log_path, input_fn=inputs, output_fn=outputs.append)
+
+    text = _chat_outputs(outputs)
+    lower = text.lower()
+    assert "staff" in lower
+    assert "does not message customers directly" in lower
+    assert "Prepared reply for the staff member." in text
+    assert "sent to customer" not in lower
+
+    system_message = next(
+        message
+        for message in model.received_messages[0]
+        if isinstance(message, SystemMessage)
+    )
+    instructions = system_message.content.lower()
+    assert "staff-operated" in instructions
+    assert "for the staff member" in instructions
+    assert "do not message customers directly" in instructions
+
+    events = read_log_events(log_path)
+    message_in = next(event for event in events if event["event"] == "message_in")
+    message_out = next(event for event in events if event["event"] == "message_out")
+    assert message_in["actor"] == "staff"
+    assert message_out["actor"] == "assistant"
+
+
+def test_R31b_new_chat_gets_new_id_and_no_history(tmp_path: Path) -> None:
+    log_path = tmp_path / "copilot.jsonl"
+    store = _store()
+    model = FakeChatModel(
+        [
+            {
+                "tool_call": {
+                    "name": "create_ticket",
+                    "args": {
+                        "summary": "Customer needs a callback",
+                        "category": "complaint",
+                        "priority": "normal",
+                    },
+                }
+            },
+            "Ticket T-0001 created for the first chat.",
+            "Second chat reply.",
+        ]
+    )
+    inputs = ScriptedInput(
+        ["Please create a ticket", "new", "Second chat question", "exit"]
+    )
+    outputs: list[str] = []
+
+    run_chat(model, store, log_path=log_path, input_fn=inputs, output_fn=outputs.append)
+
+    events = read_log_events(log_path)
+    incoming = [event for event in events if event["event"] == "message_in"]
+    assert len(incoming) == 2
+    first_id = incoming[0]["thread_id"]
+    second_id = incoming[1]["thread_id"]
+    assert isinstance(first_id, str) and first_id
+    assert isinstance(second_id, str) and second_id
+    assert first_id != second_id
+
+    first_chat_events = [event for event in events if event.get("thread_id") == first_id]
+    second_chat_events = [event for event in events if event.get("thread_id") == second_id]
+    assert {event["event"] for event in first_chat_events} == {
+        "message_in",
+        "tool_call",
+        "message_out",
+    }
+    assert {event["event"] for event in second_chat_events} == {
+        "message_in",
+        "message_out",
+    }
+    assert all(event["thread_id"] == first_id for event in first_chat_events)
+    assert all(event["thread_id"] == second_id for event in second_chat_events)
+
+    second_chat_messages = _contents(model.received_messages[-1])
+    assert second_chat_messages == ["human:Second chat question"]
+    assert "Ticket T-0001 created for the first chat." not in second_chat_messages
+
+    # Starting a new chat keeps store data such as tickets.
+    tickets = store.list_tickets()
+    assert len(tickets) == 1
+    assert tickets[0]["ticket_id"] == "T-0001"
