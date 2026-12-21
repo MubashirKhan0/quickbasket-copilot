@@ -21,10 +21,10 @@ Tasks: Guardrails and evals
 - [x] Add tests for input, output and tool-result masking with exact labels [PHONE], [CNIC], [EMAIL], [CARD].
 - [x] Add CopilotPIIMiddleware as a PIIMiddleware subclass using the existing mask_pii() patterns.
 6. Refund approval backend (G8)
-- [ ] Add tests for refund pause, approval, rejection reason and approval logging.
-- [ ] Add RefundApprovalMiddleware as a HumanInTheLoopMiddleware subclass.
-- [ ] Place it between PII and leak guard in the configured middleware list, with the documented hook execution order ensuring leak checks happen before approval.
-- [ ] Adapt Feature 2 agent refund tests to resume the approval interrupt without weakening their original assertions.
+- [x] Add tests for refund pause, approval, rejection reason and approval logging.
+- [x] Add RefundApprovalMiddleware as a HumanInTheLoopMiddleware subclass.
+- [x] Place it between PII and leak guard in the configured middleware list, with the documented hook execution order ensuring leak checks happen before approval.
+- [x] Adapt Feature 2 agent refund tests to resume the approval interrupt without weakening their original assertions.
 7. Terminal approval flow (G8)
 - [ ] Update the CLI to display refund details and collect approve/reject decisions.
 - [ ] Collect a rejection reason and resume the same chat using Command(resume=...).

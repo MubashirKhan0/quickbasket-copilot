@@ -6,6 +6,7 @@ from typing import Any
 from langchain.agents import create_agent
 from langchain.agents.middleware import (
     AgentMiddleware,
+    HumanInTheLoopMiddleware,
     PIIMiddleware,
     ToolCallRequest,
     hook_config,
@@ -363,6 +364,90 @@ class CopilotPIIMiddleware(PIIMiddleware):
         return content, False
 
 
+class RefundApprovalMiddleware(HumanInTheLoopMiddleware):
+    """Pause before issue_refund and log each staff approve/reject decision."""
+
+    def __init__(
+        self,
+        log_path: str | Path,
+        eligible_checks: dict[tuple[str, str, str, str], int],
+    ) -> None:
+        self.log_path = Path(log_path)
+        self.eligible_checks = eligible_checks
+        self._pending_decisions: list[tuple[str, dict[str, Any]]] = []
+
+        def describe_refund(tool_call: Any, state: Any, runtime: Any) -> str:
+            args = tool_call.get("args") or {}
+            order_id = str(args.get("order_id", "")).strip()
+            sku = str(args.get("sku", "")).strip()
+            reason = str(args.get("reason", "")).strip()
+            lines = [
+                "Refund approval needed",
+                f"Order: {order_id}",
+                f"SKU: {sku}",
+                f"Reason: {reason}",
+            ]
+            amount = self._lookup_amount(runtime, order_id, sku, reason)
+            if amount is not None:
+                lines.append(f"Amount: Rs {amount}")
+            return "\n".join(lines)
+
+        super().__init__(
+            interrupt_on={
+                "issue_refund": {
+                    "allowed_decisions": ["approve", "reject"],
+                    "description": describe_refund,
+                }
+            },
+            interrupt_mode="batched",
+        )
+
+    def _lookup_amount(
+        self, runtime: Any, order_id: str, sku: str, reason: str
+    ) -> int | None:
+        thread_id = _thread_id_from_runtime(runtime) or ""
+        normalized_order = normalize_order_id(order_id) or order_id
+        canonical_reason = normalize_refund_reason(reason) or reason
+        key = (thread_id, normalized_order, sku.upper(), canonical_reason)
+        amount = self.eligible_checks.get(key)
+        return int(amount) if amount is not None else None
+
+    def _process_decision(
+        self,
+        decision: dict[str, Any],
+        tool_call: dict[str, Any],
+        config: Any,
+    ) -> tuple[Any, Any]:
+        # Capture each decision while the stock HITL middleware handles pause/resume.
+        self._pending_decisions.append(
+            (str(tool_call.get("name", "")), decision)
+        )
+        return super()._process_decision(decision, tool_call, config)
+
+    @hook_config(can_jump_to=["end"])
+    def after_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        self._pending_decisions = []
+        thread_id = _thread_id_from_runtime(runtime)
+        result = super().after_model(state, runtime)
+        for tool_name, decision in self._pending_decisions:
+            decision_type = str(decision.get("type", ""))
+            if decision_type == "approve":
+                reason = str(decision.get("message") or "").strip() or "Approved by staff"
+            elif decision_type == "reject":
+                reason = str(decision.get("message") or "").strip() or "Rejected by staff"
+            else:
+                continue
+            safe_log_event(
+                self.log_path,
+                "approval",
+                thread_id=thread_id,
+                tool=tool_name,
+                decision=decision_type,
+                reason=reason,
+            )
+        return result
+
+
 class LeakGuardMiddleware(AgentMiddleware):
     """Replace any AI reply that leaks the internal reference and stop the run."""
 
@@ -622,6 +707,7 @@ def build_agent(
         AgentRuntimeMiddleware(log_path),
         InputGuardMiddleware(log_path, tracker),
         CopilotPIIMiddleware(),
+        RefundApprovalMiddleware(log_path, eligible_checks),
         LeakGuardMiddleware(log_path, tracker),
     ]
     agent = create_agent(

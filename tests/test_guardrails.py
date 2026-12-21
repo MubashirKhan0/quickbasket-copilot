@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from langchain_core.messages import AIMessage, SystemMessage
+from langgraph.types import Command
 
 from copilot.agent import SYSTEM_PROMPT, build_agent
 from copilot.logs import read_log_events
@@ -633,3 +634,175 @@ def test_G7b_output_pii_masked_before_reply_and_log(
     raw_log = log_path.read_text(encoding="utf-8")
     for raw_value in raw_values:
         assert raw_value not in raw_log
+
+
+REFUND_ARGS = {"order_id": "QB-1003", "sku": "E-401", "reason": "damaged"}
+
+
+def _paused_refund_run(
+    tmp_path: Path,
+    thread_id: str,
+    final_reply: str = "Refund RF-0001 for Rs 6500 is issued.",
+):
+    log_path = tmp_path / "copilot.jsonl"
+    store = Store(today=TODAY)
+    model = FakeChatModel(
+        [
+            {"tool_call": {"name": "check_refund", "args": REFUND_ARGS}},
+            {"tool_call": {"name": "issue_refund", "args": REFUND_ARGS}},
+            final_reply,
+        ]
+    )
+    agent = build_agent(model, store, log_path=log_path)
+    config = {"configurable": {"thread_id": thread_id}}
+    result = agent.invoke(
+        {"messages": [{"role": "user", "content": "Refund the damaged kettle in QB-1003."}]},
+        config=config,
+    )
+    return agent, model, store, log_path, config, result
+
+
+def test_G8a_refund_pauses_for_approval_before_running(tmp_path: Path) -> None:
+    (
+        _agent,
+        model,
+        store,
+        log_path,
+        _config,
+        result,
+    ) = _paused_refund_run(tmp_path, "thread-g8a")
+
+    interrupts = result.get("__interrupt__")
+    assert interrupts and len(interrupts) == 1
+    interrupt_value = interrupts[0].value
+    action_requests = interrupt_value["action_requests"]
+    assert len(action_requests) == 1
+    request = action_requests[0]
+    assert request["name"] == "issue_refund"
+    assert request["args"] == REFUND_ARGS
+
+    description = request["description"]
+    assert "QB-1003" in description
+    assert "E-401" in description
+    assert "damaged" in description
+    assert "6500" in description
+    assert "Rs 6500" in description
+
+    assert store.list_refunds() == []
+    assert len(model.received_messages) == 2
+
+    events = read_log_events(log_path)
+    assert not [event for event in events if event["event"] == "approval"]
+    refund_tool_events = [
+        event
+        for event in events
+        if event["event"] == "tool_call" and event.get("tool") == "issue_refund"
+    ]
+    assert refund_tool_events == []
+    assert [event["tool"] for event in events if event["event"] == "tool_call"] == [
+        "check_refund"
+    ]
+
+
+def test_G8b_approved_refund_resumes_and_logs_decision(tmp_path: Path) -> None:
+    agent, model, store, log_path, config, result = _paused_refund_run(
+        tmp_path, "thread-g8b"
+    )
+    assert result.get("__interrupt__")
+
+    resumed = agent.invoke(
+        Command(resume={"decisions": [{"type": "approve"}]}), config=config
+    )
+
+    assert not resumed.get("__interrupt__")
+    assert resumed["messages"][-1].content == "Refund RF-0001 for Rs 6500 is issued."
+    assert len(model.received_messages) == 3
+
+    refunds = store.list_refunds()
+    assert len(refunds) == 1
+    assert refunds[0]["refund_id"] == "RF-0001"
+    assert refunds[0]["amount"] == 6500
+    assert refunds[0]["order_id"] == "QB-1003"
+    assert refunds[0]["sku"] == "E-401"
+    assert refunds[0]["reason"] == "damaged"
+
+    events = read_log_events(log_path)
+    approvals = [event for event in events if event["event"] == "approval"]
+    assert len(approvals) == 1
+    approval = approvals[0]
+    assert approval["level"] == "INFO"
+    assert approval["tool"] == "issue_refund"
+    assert approval["decision"] == "approve"
+    assert isinstance(approval["reason"], str) and approval["reason"].strip()
+    assert approval["reason"] == "Approved by staff"
+
+    tool_events = [event for event in events if event["event"] == "tool_call"]
+    assert [(event["tool"], event["ok"]) for event in tool_events] == [
+        ("check_refund", True),
+        ("issue_refund", True),
+    ]
+    assert events.index(approval) < events.index(tool_events[1])
+    message_out = next(event for event in events if event["event"] == "message_out")
+    assert message_out["text"] == "Refund RF-0001 for Rs 6500 is issued."
+
+
+def test_G8c_rejected_refund_stops_and_logs_reason(tmp_path: Path) -> None:
+    polite_reply = "Sorry, the refund was not approved: Outside the refund window."
+    agent, model, store, log_path, config, result = _paused_refund_run(
+        tmp_path, "thread-g8c", final_reply=polite_reply
+    )
+    assert result.get("__interrupt__")
+    reason = "Outside the refund window"
+
+    resumed = agent.invoke(
+        Command(resume={"decisions": [{"type": "reject", "message": reason}]}),
+        config=config,
+    )
+
+    assert not resumed.get("__interrupt__")
+    assert resumed["messages"][-1].content == polite_reply
+    assert store.list_refunds() == []
+
+    events = read_log_events(log_path)
+    approvals = [event for event in events if event["event"] == "approval"]
+    assert len(approvals) == 1
+    assert approvals[0]["level"] == "INFO"
+    assert approvals[0]["tool"] == "issue_refund"
+    assert approvals[0]["decision"] == "reject"
+    assert approvals[0]["reason"] == reason
+
+    tool_events = [event for event in events if event["event"] == "tool_call"]
+    assert [(event["tool"], event["ok"]) for event in tool_events] == [
+        ("check_refund", True)
+    ]
+    final_call_messages = model.received_messages[-1]
+    refund_tool_messages = [
+        message
+        for message in final_call_messages
+        if message.type == "tool" and message.name == "issue_refund"
+    ]
+    assert len(refund_tool_messages) == 1
+    assert reason in refund_tool_messages[0].content
+    assert "rejected" in refund_tool_messages[0].content.lower()
+
+
+def test_G8c_rejected_refund_without_message_gets_default_reason(tmp_path: Path) -> None:
+    agent, _model, store, log_path, config, result = _paused_refund_run(
+        tmp_path,
+        "thread-g8c-default",
+        final_reply="Sorry, the refund was not approved.",
+    )
+    assert result.get("__interrupt__")
+
+    resumed = agent.invoke(
+        Command(resume={"decisions": [{"type": "reject"}]}), config=config
+    )
+
+    assert store.list_refunds() == []
+    assert not resumed.get("__interrupt__")
+    approvals = [
+        event for event in read_log_events(log_path) if event["event"] == "approval"
+    ]
+    assert len(approvals) == 1
+    assert approvals[0]["decision"] == "reject"
+    assert approvals[0]["reason"] == "Rejected by staff"
