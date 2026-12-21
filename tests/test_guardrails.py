@@ -975,3 +975,80 @@ def test_G8d_cli_invalid_answer_reprompts_and_eof_never_refunds(
         for event in events
         if event["event"] == "tool_call" and event.get("tool") == "issue_refund"
     ]
+
+
+def test_G9a_model_call_limit_stops_after_eight_calls_politely(
+    tmp_path: Path,
+) -> None:
+    from copilot.agent import POLITE_MODEL_LIMIT_REPLY
+
+    log_path = tmp_path / "copilot.jsonl"
+    store = Store(today=TODAY)
+    model = FakeChatModel(
+        [
+            {"tool_call": {"name": "get_order", "args": {"order_id": "QB-1001"}}}
+            for _ in range(8)
+        ]
+    )
+    agent = build_agent(model, store, log_path=log_path)
+
+    result = agent.invoke(
+        {"messages": [{"role": "user", "content": "Keep checking order QB-1001."}]},
+        config={"configurable": {"thread_id": "thread-g9a"}},
+    )
+
+    assert len(model.received_messages) == 8
+    final_reply = result["messages"][-1].content
+    assert final_reply == POLITE_MODEL_LIMIT_REPLY
+    assert final_reply.startswith("Sorry")
+    lower = final_reply.lower()
+    for raw_text in ("model call limit", "limits exceeded", "run limit", "thread limit"):
+        assert raw_text not in lower
+
+    events = read_log_events(log_path)
+    message_out = [event for event in events if event["event"] == "message_out"]
+    assert len(message_out) == 1
+    assert message_out[0]["text"] == POLITE_MODEL_LIMIT_REPLY
+    assert len([event for event in events if event["event"] == "tool_call"]) == 8
+
+
+def test_G9b_model_call_limit_resets_after_staff_decision(tmp_path: Path) -> None:
+    log_path = tmp_path / "copilot.jsonl"
+    store = Store(today=TODAY)
+    final_text = "The approved refund is done and all checks are complete."
+    script = [
+        {"tool_call": {"name": "check_refund", "args": REFUND_ARGS}},
+        {"tool_call": {"name": "issue_refund", "args": REFUND_ARGS}},
+        *[
+            {"tool_call": {"name": "get_order", "args": {"order_id": "QB-1001"}}}
+            for _ in range(7)
+        ],
+        final_text,
+    ]
+    model = FakeChatModel(script)
+    agent = build_agent(model, store, log_path=log_path)
+    config = {"configurable": {"thread_id": "thread-g9b"}}
+
+    result = agent.invoke(
+        {"messages": [{"role": "user", "content": "Refund the damaged kettle in QB-1003."}]},
+        config=config,
+    )
+    assert result.get("__interrupt__")
+    assert len(model.received_messages) == 2
+    assert not [event for event in read_log_events(log_path) if event["event"] == "approval"]
+
+    resumed = agent.invoke(
+        Command(resume={"decisions": [{"type": "approve"}]}), config=config
+    )
+
+    assert not resumed.get("__interrupt__")
+    assert len(model.received_messages) == 10
+    assert resumed["messages"][-1].content == final_text
+    assert len(store.list_refunds()) == 1
+    events = read_log_events(log_path)
+    approvals = [event for event in events if event["event"] == "approval"]
+    assert len(approvals) == 1
+    assert approvals[0]["decision"] == "approve"
+    message_out = [event for event in events if event["event"] == "message_out"]
+    assert len(message_out) == 1
+    assert message_out[0]["text"] == final_text

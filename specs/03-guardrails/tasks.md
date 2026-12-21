@@ -30,8 +30,8 @@ Tasks: Guardrails and evals
 - [x] Collect a rejection reason and resume the same chat using Command(resume=...).
 - [x] Print the final checked reply only once.
 8. Model-call limit (G9)
-- [ ] Add tests for a maximum of 8 model calls per customer message/run and reset after a staff decision resumes the run.
-- [ ] Add a polite ModelCallLimitMiddleware subclass that prevents the ninth model call.
+- [x] Add tests for a maximum of 8 model calls per customer message/run and reset after a staff decision resumes the run.
+- [x] Add a polite ModelCallLimitMiddleware subclass that prevents the ninth model call.
 9. Refund-tool limit (G9)
 - [ ] Add tests for a maximum of 2 issue_refund requests per chat/thread, counting both approved and rejected requests.
 - [ ] Add a polite ToolCallLimitMiddleware subclass that blocks the third request before an approval prompt.

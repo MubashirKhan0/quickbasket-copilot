@@ -7,6 +7,7 @@ from langchain.agents import create_agent
 from langchain.agents.middleware import (
     AgentMiddleware,
     HumanInTheLoopMiddleware,
+    ModelCallLimitMiddleware,
     PIIMiddleware,
     ToolCallRequest,
     hook_config,
@@ -27,6 +28,10 @@ from copilot.store import (
 )
 
 LEAK_MARKER = "QB-SECRET-7731"
+POLITE_MODEL_LIMIT_REPLY = (
+    "Sorry, I couldn't finish checking this in one go. Please try again, or ask me "
+    "to create a support ticket so staff can help."
+)
 
 TOOL_NAMES = [
     "get_order",
@@ -477,6 +482,26 @@ class LeakGuardMiddleware(AgentMiddleware):
         return {"messages": [safe_reply], "jump_to": "end"}
 
 
+class PoliteModelCallLimitMiddleware(ModelCallLimitMiddleware):
+    """Stop after 8 model calls per run with a polite final reply."""
+
+    def __init__(self) -> None:
+        super().__init__(run_limit=8, exit_behavior="end")
+
+    @hook_config(can_jump_to=["end"])
+    def before_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        result = super().before_model(state, runtime)
+        if result is None:
+            return None
+        messages = result.get("messages") or []
+        if len(messages) == 1 and isinstance(messages[0], AIMessage):
+            polite = messages[0].model_copy(
+                update={"content": POLITE_MODEL_LIMIT_REPLY}
+            )
+            return {**result, "messages": [polite]}
+        return result
+
+
 def _make_tools(
     store: Store,
     eligible_checks: dict[tuple[str, str, str, str], int],
@@ -709,6 +734,7 @@ def build_agent(
         CopilotPIIMiddleware(),
         RefundApprovalMiddleware(log_path, eligible_checks),
         LeakGuardMiddleware(log_path, tracker),
+        PoliteModelCallLimitMiddleware(),
     ]
     agent = create_agent(
         model=model,
