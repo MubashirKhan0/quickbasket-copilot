@@ -63,7 +63,7 @@ Triage evaluation record kept in memory (not logs):
 | `main()` in `evals/run_evals.py` | no args | prints scores | Pass `triage_model=model` and real model label so `uv run python -m evals.run_evals` runs triage scoring; print triage score line too |
 | `build_parser` / `main` in `copilot/cli.py` | CLI args | exit code | Add `triage` subcommand with positional `message`; call model seam `get_model()`, print `result.model_dump_json(indent=2)`; catch `RuntimeError`/`ValueError` and print `Configuration error: ...`, return 1 |
 
-Priority ordering helper: `low < normal < high < urgent`; safety sets `urgent`; legal/public raises only lower priorities to `high`. Whole-word matching uses `\b` with a case-insensitive regex; the phrase `social media` allows one or more spaces. Safety words regex includes all 21 words in R21; legal/public regex includes all 9 words/phrases in R22.
+Priority ordering helper: `low < normal < high < urgent`; safety sets `urgent`; legal/public raises only lower priorities to `high`. Whole-word matching uses `\b` with a case-insensitive regex; the phrase `social media` allows one or more spaces. Safety words regex includes all 19 words in R21; legal/public regex includes all 9 words/phrases in R22.
 
 ## 5. Screens
 CLI command:
