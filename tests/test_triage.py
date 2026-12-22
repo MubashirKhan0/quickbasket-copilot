@@ -658,5 +658,3 @@ def test_G11d_triage_results_markdown_has_scores_and_table(tmp_path: Path) -> No
     )
     assert "| E11 | FAIL | refund (refund, order_status) | Summary 11 |" in text
     assert "z" * 150 not in text
-
-

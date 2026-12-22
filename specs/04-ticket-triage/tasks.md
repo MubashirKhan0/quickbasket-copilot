@@ -14,4 +14,4 @@ Tasks: Ticket triage
 - [x] Run the complete test suite and fix regressions.
 - [x] Run the real-model evaluation once with configured credentials; save triage scores and category results to evals/results.md.
 - [ ] Update README.md (tick bonus, document triage command and eval scores) and mark completed tasks accurately; set spec Done only after merge.
-- [ ] Review git diff, verify working tree and prepared Feature 4 pull request.
+- [x] Review git diff, verify working tree and prepared Feature 4 pull request.
