@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import os
 import uuid
+from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.staticfiles import StaticFiles
 from langgraph.types import Command
 from pydantic import BaseModel, Field
 
@@ -17,6 +19,7 @@ from copilot.triage import triage_message
 
 DEFAULT_LOG_PATH = "logs/copilot.jsonl"
 DEFAULT_PORT = 8000
+STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
 def get_model_dependency(request: Request) -> Any:
@@ -243,6 +246,7 @@ def create_app() -> FastAPI:
             events = events[-last:]
         return LogsResponse(events=events)
 
+    app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="frontend")
     return app
 
 
