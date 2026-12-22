@@ -172,7 +172,16 @@ class ChatResponse(BaseModel):
 
 
 class TriageRequest(BaseModel):
-    message: str = Field(..., min_length=1, max_length=500)
+    message: str
+
+    def validate_message(self) -> None:
+        if not self.message or not self.message.strip():
+            raise HTTPException(status_code=400, detail="empty")
+        if len(self.message) > 500:
+            raise HTTPException(status_code=400, detail="too_long")
+        check_result = check_input(self.message)
+        if check_result == "jailbreak":
+            raise HTTPException(status_code=400, detail="jailbreak")
 
 
 class TriageResponse(BaseModel):
@@ -254,8 +263,20 @@ def create_app() -> FastAPI:
         body: TriageRequest,
         model: Any = Depends(get_model_dependency),
     ) -> TriageResponse:
-        # TODO: implement using triage_message
-        raise HTTPException(status_code=501, detail="Not implemented yet")
+        body.validate_message()
+
+        from copilot.triage import triage_message
+
+        triage = triage_message(body.message, model)
+
+        return TriageResponse(
+            category=triage.category,
+            priority=triage.priority,
+            language=triage.language,
+            order_id=triage.order_id,
+            summary=triage.summary,
+            needs_human=triage.needs_human,
+        )
 
     @app.get("/logs", response_model=LogsResponse)
     def logs_endpoint(last: Optional[int] = Query(None, ge=1, le=1000)) -> LogsResponse:

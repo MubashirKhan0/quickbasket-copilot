@@ -137,3 +137,106 @@ def test_chat_invalid_thread_id_returns_404(monkeypatch: pytest.MonkeyPatch) -> 
     resp = client.post("/chat", json={"thread_id": "nonexistent-thread", "message": "Hello"})
     assert resp.status_code == 404
 
+
+def test_triage_endpoint_returns_structured_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    from copilot.triage import TicketTriage
+    scripted = TicketTriage(
+        category="refund",
+        priority="normal",
+        language="english",
+        order_id=None,
+        summary="Blender order not working.",
+        needs_human=False,
+    )
+    fake_model = FakeChatModel(structured_outputs=[scripted])
+    monkeypatch.setattr("copilot.api.get_model_dependency", lambda: fake_model)
+
+    app = create_app()
+    client = TestClient(app)
+
+    resp = client.post("/triage", json={"message": "Blender wala order QB-1008 kaam nahi kar raha"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert set(data.keys()) == {"category", "priority", "language", "order_id", "summary", "needs_human"}
+    assert data["category"] == "refund"
+    assert data["priority"] == "normal"
+    assert data["language"] == "english"
+    assert data["order_id"] == "QB-1008"
+    assert data["summary"] == "Blender order not working."
+    assert data["needs_human"] is False
+
+
+def test_triage_applies_priority_rules_safety_word(monkeypatch: pytest.MonkeyPatch) -> None:
+    from copilot.triage import TicketTriage
+    scripted = TicketTriage(
+        category="complaint",
+        priority="low",
+        language="english",
+        order_id=None,
+        summary="There was smoke.",
+        needs_human=False,
+    )
+    fake_model = FakeChatModel(structured_outputs=[scripted])
+    monkeypatch.setattr("copilot.api.get_model_dependency", lambda: fake_model)
+
+    app = create_app()
+    client = TestClient(app)
+
+    resp = client.post("/triage", json={"message": "There was SMOKE in my order QB 1017, please help!"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["priority"] == "urgent"
+    assert data["needs_human"] is True
+    assert data["order_id"] == "QB-1017"
+    assert data["category"] == "complaint"
+
+
+def test_triage_applies_priority_rules_legal_word(monkeypatch: pytest.MonkeyPatch) -> None:
+    from copilot.triage import TicketTriage
+    scripted = TicketTriage(
+        category="complaint",
+        priority="normal",
+        language="english",
+        order_id=None,
+        summary="Customer will contact lawyer.",
+        needs_human=False,
+    )
+    fake_model = FakeChatModel(structured_outputs=[scripted])
+    monkeypatch.setattr("copilot.api.get_model_dependency", lambda: fake_model)
+
+    app = create_app()
+    client = TestClient(app)
+
+    resp = client.post("/triage", json={"message": "I will contact my LAWYER about this order QB-1005"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["priority"] == "high"
+    assert data["needs_human"] is True
+    assert data["order_id"] == "QB-1005"
+
+
+def test_triage_rejects_empty_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_model = FakeChatModel(structured_outputs=[])
+    monkeypatch.setattr("copilot.api.get_model_dependency", lambda: fake_model)
+
+    app = create_app()
+    client = TestClient(app)
+
+    resp = client.post("/triage", json={"message": ""})
+    assert resp.status_code == 400
+    assert "empty" in resp.json().get("detail", "").lower()
+
+
+def test_triage_rejects_too_long_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_model = FakeChatModel(structured_outputs=[])
+    monkeypatch.setattr("copilot.api.get_model_dependency", lambda: fake_model)
+
+    app = create_app()
+    client = TestClient(app)
+
+    resp = client.post("/triage", json={"message": "x" * 501})
+    assert resp.status_code == 400
+    assert "long" in resp.json().get("detail", "").lower()
+
+
+

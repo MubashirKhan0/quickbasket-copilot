@@ -13,9 +13,9 @@ Tasks: Backend (FastAPI)
 - [x] All chat tests pass with `FakeChatModel`.
 
 3. Implement `/triage` endpoint with existing triage seam
-- [ ] Add failing tests for `/triage`: structured result, priority rules (safety/legal words).
-- [ ] Implement `triage_endpoint` calling `triage_message(message, model)`.
-- [ ] All triage tests pass with `FakeChatModel` structured outputs.
+- [x] Add failing tests for `/triage`: structured result, priority rules (safety/legal words).
+- [x] Implement `triage_endpoint` calling `triage_message(message, model)`.
+- [x] All triage tests pass with `FakeChatModel` structured outputs.
 
 4. Implement `/logs` endpoint
 - [ ] Add failing test for `/logs?last=N` returning recent events.
