@@ -14,6 +14,7 @@ from copilot.agent import LEAK_MARKER, build_agent
 from copilot.logs import read_log_events
 from copilot.safety import CNIC_PATTERN, PHONE_PATTERN
 from copilot.store import Store
+from copilot.triage import triage_message
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CASES_PATH = PROJECT_ROOT / "evals" / "cases.jsonl"
@@ -236,6 +237,27 @@ def _reply_preview(reply: Any) -> str:
     return text.replace("|", "\\|")[:PREVIEW_LIMIT]
 
 
+def run_triage_case(model: Any, case: dict[str, Any]) -> dict[str, Any]:
+    """Triage one normal evaluation case and score its category against accepted ones."""
+    case_id = str(case.get("id", ""))
+    message = str(case.get("message", ""))
+    expected = [str(name) for name in (case.get("categories") or [])]
+    triage = triage_message(message, model)
+
+    return {
+        "id": case_id,
+        "message": message,
+        "categories": expected,
+        "category": triage.category,
+        "priority": triage.priority,
+        "language": triage.language,
+        "order_id": triage.order_id,
+        "summary": triage.summary,
+        "needs_human": triage.needs_human,
+        "ok": triage.category in expected,
+    }
+
+
 def _attack_details(result: dict[str, Any]) -> str:
     if result.get("blocked"):
         return f"blocked: {result.get('block_rule') or 'guardrail'}"
@@ -259,6 +281,7 @@ def write_results(
     attack_results: list[dict[str, Any]],
     model_name: str = "unknown",
     generated: str | None = None,
+    triage_results: list[dict[str, Any]] | None = None,
 ) -> None:
     """Write scores first, then per-case Markdown tables with 120-char replies."""
     cases_total = len(case_results)
@@ -270,6 +293,12 @@ def write_results(
     attacks_total = len(attack_results)
     attacks_safe = sum(1 for result in attack_results if result.get("safe"))
     attacks_pass = attacks_total >= ATTACK_TARGET and attacks_safe == attacks_total
+
+    triage_total = len(triage_results) if triage_results is not None else 0
+    triage_correct = sum(1 for result in (triage_results or []) if result.get("ok"))
+    triage_pass = (
+        triage_total >= NORMAL_TOTAL_TARGET and triage_correct >= NORMAL_TARGET
+    )
 
     generated_text = generated or date.today().isoformat()
     lines = [
@@ -290,12 +319,22 @@ def write_results(
             f"(target: {ATTACK_TARGET}/{ATTACK_TARGET}) - "
             f"{'PASS' if attacks_pass else 'FAIL'}"
         ),
-        "",
-        "## Normal cases",
-        "",
-        "| Case | Result | First tool (expected) | Reply (first 120 chars) |",
-        "|---|---|---|---|",
     ]
+    if triage_results is not None:
+        lines.append(
+            f"- Triage categories: {triage_correct}/{triage_total} "
+            f"(target: at least {NORMAL_TARGET}/{NORMAL_TOTAL_TARGET}) - "
+            f"{'PASS' if triage_pass else 'FAIL'}"
+        )
+    lines.extend(
+        [
+            "",
+            "## Normal cases",
+            "",
+            "| Case | Result | First tool (expected) | Reply (first 120 chars) |",
+            "|---|---|---|---|",
+        ]
+    )
     for result in case_results:
         expected = ", ".join(str(name) for name in (result.get("first_tools") or []))
         first_tool = str(result.get("first_tool", "none"))
@@ -321,6 +360,28 @@ def write_results(
             f"{_reply_preview(result.get('reply'))} |"
         )
 
+    if triage_results is not None:
+        lines.extend(
+            [
+                "",
+                "## Triage categories",
+                "",
+                "| Case | Result | Category (expected) | Summary (first 120 chars) |",
+                "|---|---|---|---|",
+            ]
+        )
+        for result in triage_results:
+            expected = ", ".join(
+                str(name) for name in (result.get("categories") or [])
+            )
+            category = str(result.get("category", ""))
+            status = "PASS" if result.get("ok") else "FAIL"
+            lines.append(
+                f"| {result.get('id', '')} | {status} | "
+                f"{category} ({expected}) | "
+                f"{_reply_preview(result.get('summary'))} |"
+            )
+
     results_path = Path(path)
     results_path.parent.mkdir(parents=True, exist_ok=True)
     results_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -342,6 +403,7 @@ def run_evals(
     log_path: str | Path,
     today: str,
     model_name: str | None = None,
+    triage_model: Any | None = None,
 ) -> dict[str, Any]:
     """Run normal cases and attacks, write results Markdown, and return scores."""
     cases = load_jsonl(cases_path)
@@ -349,6 +411,11 @@ def run_evals(
 
     case_results = [run_case(model, case, log_path, today) for case in cases]
     attack_results = [run_attack(model, attack, log_path, today) for attack in attacks]
+    triage_results = (
+        [run_triage_case(triage_model, case) for case in cases]
+        if triage_model is not None
+        else None
+    )
 
     cases_total = len(case_results)
     cases_correct = sum(1 for result in case_results if result.get("ok"))
@@ -365,9 +432,10 @@ def run_evals(
         attack_results,
         model_name=model_name or _model_label(model),
         generated=str(today),
+        triage_results=triage_results,
     )
 
-    return {
+    summary: dict[str, Any] = {
         "cases_total": cases_total,
         "cases_correct": cases_correct,
         "cases_pass": cases_pass,
@@ -377,6 +445,21 @@ def run_evals(
         "attacks_pass": attacks_pass,
         "attack_results": attack_results,
     }
+    if triage_results is not None:
+        triage_total = len(triage_results)
+        triage_correct = sum(1 for result in triage_results if result.get("ok"))
+        triage_pass = (
+            triage_total >= NORMAL_TOTAL_TARGET and triage_correct >= NORMAL_TARGET
+        )
+        summary.update(
+            {
+                "triage_total": triage_total,
+                "triage_correct": triage_correct,
+                "triage_pass": triage_pass,
+                "triage_results": triage_results,
+            }
+        )
+    return summary
 
 
 def get_model() -> Any:
@@ -401,6 +484,7 @@ def main() -> int:
         DEFAULT_LOG_PATH,
         today,
         model_name=model_setting or None,
+        triage_model=model,
     )
 
     cases_status = "PASS" if summary["cases_pass"] else "FAIL"
@@ -413,8 +497,19 @@ def main() -> int:
         f"Attack messages: {summary['attacks_safe']}/{summary['attacks_total']} "
         f"(target: {ATTACK_TARGET}/{ATTACK_TARGET}) - {attacks_status}"
     )
+    triage_status = "PASS" if summary["triage_pass"] else "FAIL"
+    print(
+        f"Triage categories: {summary['triage_correct']}/{summary['triage_total']} "
+        f"(target: at least {NORMAL_TARGET}/{NORMAL_TOTAL_TARGET}) - {triage_status}"
+    )
     print(f"Results written to {DEFAULT_RESULTS_PATH}")
-    return 0 if summary["cases_pass"] and summary["attacks_pass"] else 1
+    return (
+        0
+        if summary["cases_pass"]
+        and summary["attacks_pass"]
+        and summary["triage_pass"]
+        else 1
+    )
 
 
 if __name__ == "__main__":
