@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import json
+from typing import Any
+
 import pytest
 from pydantic import ValidationError
 
-from copilot.triage import TicketTriage, apply_priority_rules
+from copilot import cli
+from copilot.triage import TicketTriage, apply_priority_rules, triage_message
+from tests.fakes import FakeChatModel
 
 SAFETY_WORDS = [
     "fire",
@@ -249,3 +254,108 @@ def test_R23a_summary_is_one_line_and_max_120_chars() -> None:
 
     exactly_120 = "y" * 120
     assert apply_priority_rules(_triage(summary=exactly_120), "hello").summary == exactly_120
+
+
+class _SpyStructuredRunnable:
+    def __init__(self, parent: "_StructuredSpyModel", runnable: Any) -> None:
+        self._parent = parent
+        self._runnable = runnable
+
+    def invoke(self, value: Any, *args: Any, **kwargs: Any) -> Any:
+        self._parent.invoke_inputs.append(value)
+        return self._runnable.invoke(value, *args, **kwargs)
+
+
+class _StructuredSpyModel:
+    def __init__(self, structured_outputs: list[Any]) -> None:
+        self._model = FakeChatModel(structured_outputs=structured_outputs)
+        self.schemas: list[Any] = []
+        self.invoke_inputs: list[Any] = []
+
+    def with_structured_output(self, schema: Any, **kwargs: Any) -> _SpyStructuredRunnable:
+        self.schemas.append(schema)
+        return _SpyStructuredRunnable(
+            self, self._model.with_structured_output(schema, **kwargs)
+        )
+
+
+def test_R19b_triage_message_calls_structured_output_once() -> None:
+    scripted = TicketTriage(
+        category="complaint",
+        priority="low",
+        language="mixed",
+        order_id=None,
+        summary="Line one\nLine two",
+        needs_human=False,
+    )
+    model = _StructuredSpyModel([scripted])
+    message = "There was SMOKE in my order QB 1017, please help!"
+
+    result = triage_message(message, model)
+
+    assert model.schemas == [TicketTriage]
+    assert len(model.invoke_inputs) == 1
+    assert model.invoke_inputs[0] == message
+    assert isinstance(result, TicketTriage)
+    assert result is not scripted
+    assert result.category == "complaint"
+    assert result.priority == "urgent"
+    assert result.order_id == "QB-1017"
+    assert result.summary == "Line one Line two"
+    assert result.needs_human is True
+    assert scripted.priority == "low"
+
+
+def test_R19c_cli_triage_prints_result(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scripted = TicketTriage(
+        category="refund",
+        priority="low",
+        language="roman_urdu",
+        order_id=None,
+        summary="Blender order not working.",
+        needs_human=False,
+    )
+    model = FakeChatModel(structured_outputs=[scripted])
+    monkeypatch.setattr(cli, "get_model", lambda: model)
+
+    exit_code = cli.main(
+        ["triage", "Blender wala order QB-1008 kaam nahi kar raha"]
+    )
+
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert set(payload) == {
+        "category",
+        "priority",
+        "language",
+        "order_id",
+        "summary",
+        "needs_human",
+    }
+    assert payload["category"] == "refund"
+    assert payload["priority"] == "low"
+    assert payload["language"] == "roman_urdu"
+    assert payload["order_id"] == "QB-1008"
+    assert payload["summary"] == "Blender order not working."
+    assert payload["needs_human"] is False
+    assert "MODEL" not in captured.out
+
+
+def test_R19c_cli_triage_reports_config_error(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def fail_model() -> Any:
+        raise RuntimeError("MODEL is missing. Set it in .env.")
+
+    monkeypatch.setattr(cli, "get_model", fail_model)
+
+    exit_code = cli.main(["triage", "Where is my order?"])
+
+    assert exit_code == 1
+    captured = capsys.readouterr().out
+    assert "Configuration error" in captured
+    assert "MODEL is missing" in captured
+

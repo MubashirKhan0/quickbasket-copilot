@@ -18,6 +18,7 @@ from copilot.logs import (
     summarize_logs,
 )
 from copilot.store import Store
+from copilot.triage import triage_message
 
 DEFAULT_LOG_PATH = "logs/copilot.jsonl"
 NO_LOG_MESSAGE = "No log file found yet."
@@ -295,6 +296,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_LOG_PATH,
         help="path to the JSONL log file (default: logs/copilot.jsonl)",
     )
+
+    triage_parser = subparsers.add_parser(
+        "triage", help="triage one customer message"
+    )
+    triage_parser.add_argument("message", help="customer message to triage")
     return parser
 
 
@@ -313,6 +319,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"Configuration error: {exc}")
             return 1
         run_chat(model, store, log_path=args.log_path)
+        return 0
+    if args.command == "triage":
+        try:
+            model = get_model()
+        except (RuntimeError, ValueError) as exc:
+            print(f"Configuration error: {exc}")
+            return 1
+        result = triage_message(args.message, model)
+        print(result.model_dump_json(indent=2))
         return 0
     return 0
 

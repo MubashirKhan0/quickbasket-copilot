@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -136,3 +136,14 @@ def apply_priority_rules(triage: TicketTriage, text: str) -> TicketTriage:
             "needs_human": needs_human,
         }
     )
+
+
+def triage_message(text: str, model: Any) -> TicketTriage:
+    """Triage one message with one structured model call, then apply R20 to R23."""
+    structured_model = model.with_structured_output(TicketTriage)
+    result = structured_model.invoke(text)
+    if isinstance(result, TicketTriage):
+        triage = result
+    else:
+        triage = TicketTriage.model_validate(result)
+    return apply_priority_rules(triage, text)
