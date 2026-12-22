@@ -106,7 +106,7 @@ def test_chat_rejects_too_long_message(monkeypatch: pytest.MonkeyPatch) -> None:
     app = create_app()
     client = TestClient(app)
 
-    long_message = "x" * 501
+    long_message = "x" * 1001
     resp = client.post("/chat", json={"message": long_message})
     assert resp.status_code == 400
     assert "long" in resp.json().get("detail", "").lower()
@@ -234,9 +234,86 @@ def test_triage_rejects_too_long_message(monkeypatch: pytest.MonkeyPatch) -> Non
     app = create_app()
     client = TestClient(app)
 
-    resp = client.post("/triage", json={"message": "x" * 501})
+    resp = client.post("/triage", json={"message": "x" * 1001})
     assert resp.status_code == 400
     assert "long" in resp.json().get("detail", "").lower()
+
+
+def test_logs_endpoint_returns_recent_events(monkeypatch: pytest.MonkeyPatch) -> None:
+    import tempfile
+    from copilot.logs import safe_log_event
+
+    fake_model = FakeChatModel(script=["unused"])
+    monkeypatch.setattr("copilot.api.get_model_dependency", lambda: fake_model)
+    monkeypatch.setattr("copilot.api.get_store_dependency", lambda: Store(today="2026-12-21"))
+
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
+        log_path = f.name
+
+    # Write some test log events
+    safe_log_event(log_path, "message_in", thread_id="thread-1", actor="staff", text="Hello", chars=5)
+    safe_log_event(log_path, "message_out", thread_id="thread-1", actor="assistant", text="Hi there!", chars=8)
+    safe_log_event(log_path, "tool_call", thread_id="thread-1", tool="get_order", args={"order_id": "QB-1001"}, ok=True, ms=10)
+    safe_log_event(log_path, "message_in", thread_id="thread-2", actor="staff", text="Bye", chars=3)
+
+    # Patch the default log path in the api module
+    monkeypatch.setattr("copilot.api.DEFAULT_LOG_PATH", log_path)
+
+    app = create_app()
+    client = TestClient(app)
+
+    resp = client.get("/logs?last=2")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "events" in data
+    events = data["events"]
+    assert len(events) == 2
+    # Should return the last 2 events (most recent last from read_log_events, so [-2:] gives tool_call then message_in)
+    assert events[0]["tool"] == "get_order"
+    assert events[1]["text"] == "Bye"
+
+
+def test_logs_endpoint_returns_all_when_no_last(monkeypatch: pytest.MonkeyPatch) -> None:
+    import tempfile
+    from copilot.logs import safe_log_event
+
+    fake_model = FakeChatModel(script=["unused"])
+    monkeypatch.setattr("copilot.api.get_model_dependency", lambda: fake_model)
+    monkeypatch.setattr("copilot.api.get_store_dependency", lambda: Store(today="2026-12-21"))
+
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
+        log_path = f.name
+
+    safe_log_event(log_path, "message_in", thread_id="thread-1", actor="staff", text="Hello", chars=5)
+    safe_log_event(log_path, "message_out", thread_id="thread-1", actor="assistant", text="Hi there!", chars=8)
+
+    monkeypatch.setattr("copilot.api.DEFAULT_LOG_PATH", log_path)
+
+    app = create_app()
+    client = TestClient(app)
+
+    resp = client.get("/logs")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "events" in data
+    events = data["events"]
+    assert len(events) == 2
+
+
+def test_logs_endpoint_handles_missing_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_model = FakeChatModel(script=["unused"])
+    monkeypatch.setattr("copilot.api.get_model_dependency", lambda: fake_model)
+    monkeypatch.setattr("copilot.api.get_store_dependency", lambda: Store(today="2026-12-21"))
+
+    monkeypatch.setattr("copilot.api.DEFAULT_LOG_PATH", "/nonexistent/path/log.jsonl")
+
+    app = create_app()
+    client = TestClient(app)
+
+    resp = client.get("/logs?last=10")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["events"] == []
 
 
 
