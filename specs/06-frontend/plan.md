@@ -7,7 +7,7 @@
 ## 1. Approach
 Add a small static single-page app inside `copilot/static/` and serve it from the existing FastAPI app with Starlette's `StaticFiles` (already installed through FastAPI — no new dependency). API routes stay first in the route order; the static mount is added last at `/` with `html=True` so `/` returns `index.html` and unknown paths return 404. The page uses `fetch` against the same origin: `/chat`, `/triage`, `/logs`, `/health`.
 
-The browser only renders data. All decisions (guardrails, priority rules, refunds, masking) stay on the server. Dynamic text is written with `textContent`/DOM nodes, never `innerHTML`, so model replies and log lines cannot inject markup.
+The browser only renders data. All decisions (guardrails, priority rules, refunds, masking) stay on the server. Dynamic text is written with `textContent`/DOM nodes, never `innerHTML`, so model replies and log lines cannot inject markup. Tabs are also controlled by the URL hash (`#chat`, `#triage`, `#logs`) so a section can be linked directly.
 
 ## 2. Files
 | File | New or changed | What it does |
@@ -15,6 +15,7 @@ The browser only renders data. All decisions (guardrails, priority rules, refund
 | `copilot/static/index.html` | new | Staff page: header with health status, three tab sections (chat, triage, logs), forms with stable element IDs |
 | `copilot/static/styles.css` | new | Small local stylesheet: layout, badges, urgent highlight, message bubbles, no external fonts |
 | `copilot/static/app.js` | new | Vanilla JS: tab switching, chat send/new-chat, triage submit, logs load, error display, health check |
+| `copilot/static/favicon.svg` | new | Local favicon so browsers do not request a missing `/favicon.ico` |
 | `copilot/api.py` | changed | Mount `StaticFiles` at `/` after API routes; keep `DEFAULT_LOG_PATH` and endpoints unchanged |
 | `tests/test_frontend.py` | new | Offline tests: static files served, required element IDs present, JS only calls existing endpoints, untrusted-text rule (no `innerHTML` for dynamic text), no secrets |
 | `README.md` | changed | Tick frontend bonus and document the page |

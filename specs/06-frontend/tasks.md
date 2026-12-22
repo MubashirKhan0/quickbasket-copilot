@@ -14,7 +14,7 @@ Tasks: Frontend
 - [x] All frontend tests pass.
 
 3. README and verification
-- [ ] Run the complete test suite (`uv run pytest -q`) — all pass.
-- [ ] Update `README.md` (tick frontend bonus, document the page and how to open it).
-- [ ] Verify the page manually against the real server and real model.
+- [x] Run the complete test suite (`uv run pytest -q`) — all pass.
+- [x] Update `README.md` (tick frontend bonus, document the page and how to open it).
+- [x] Verify the page manually against the real server and real model.
 - [ ] Commit, push, and create PR.

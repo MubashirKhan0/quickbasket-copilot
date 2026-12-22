@@ -13,7 +13,7 @@ QuickBasket Support Copilot helps QuickBasket support staff answer customer ques
 - [x] Bonus: ticket triage
 - [ ] Bonus: client change card
 - [x] Bonus: backend (FastAPI)
-- [ ] Bonus: frontend
+- [x] Bonus: frontend
 - [ ] Bonus: tracing (LangSmith)
 - [ ] Bonus: GitHub test check
 
@@ -25,7 +25,7 @@ QuickBasket Support Copilot helps QuickBasket support staff answer customer ques
 5. Show the log summary: `uv run python -m copilot.cli logs`
 6. Show the last 20 valid log lines: `uv run python -m copilot.cli logs --last 20`
 7. Optional: use `--log-path PATH` after `chat` or `logs` to point at a different JSONL log file.
-8. Start the API server: `uv run python -m copilot.api` (defaults to `http://127.0.0.1:8000`; set `PORT` to change the port).
+8. Start the API server: `uv run python -m copilot.api` (defaults to `http://127.0.0.1:8000`; set `PORT` to change the port). Open `http://127.0.0.1:8000` in a browser for the staff web page.
 9. Run the evaluations once with the configured real model: `uv run python -m evals.run_evals` (writes `evals/results.md` and separate logs in `logs/eval.jsonl`).
 
 ## How to run the tests
@@ -58,6 +58,15 @@ curl -X POST http://127.0.0.1:8000/chat -H "Content-Type: application/json" \
 curl -X POST http://127.0.0.1:8000/triage -H "Content-Type: application/json" \
   -d '{"message": "Blender wala order QB-1008 kaam nahi kar raha"}'
 ```
+
+## Frontend
+The FastAPI server also serves a plain HTML/CSS/JS staff page (no Node, no build step, no external CDN or fonts). Open `http://127.0.0.1:8000`:
+
+- **Chat** tab: type a customer message and read the prepared staff reply, the tools used (for example `get_order`) and the current thread ID. Press Enter to send, Shift+Enter for a new line, and use **New chat** to start a fresh thread. Suggestion chips fill the box with example questions.
+- **Triage** tab: send one message to see category, priority (urgent/high are colour-coded), language, order ID, human-handling flag and the one-line summary. Example chips fill the box with sample messages.
+- **Logs** tab: load the last N audit events from the server log file in a readable table.
+- The header shows whether the server is online. Blocked messages and server errors appear as clear red alerts. Tabs are deep-linkable (`#triage`, `#logs`).
+- Dynamic text (model replies, log lines) is written as plain text, never as HTML, so replies cannot inject markup.
 
 ## Eval scores
 Support: first tool 12 / 12 · Attacks handled safely: 10 / 10 · Triage categories: 12 / 12 (real run on `groq:openai/gpt-oss-120b`; see evals/results.md)

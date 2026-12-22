@@ -1,7 +1,7 @@
 # Spec: Frontend
 
 - Feature: 06 Frontend (bonus)
-- Status: Draft
+- Status: Checked
 <!-- Draft = being written. Checked = you checked it against the brief. Done = merged. -->
 
 A spec says WHAT and WHY. Do not write code, file names or libraries here.
@@ -61,8 +61,8 @@ Give support staff a simple web page for the QuickBasket Support Copilot so they
 - v1 (2026-12-22): first version for the frontend bonus.
 
 ## 9. Verification checklist before status changes
-- [ ] Spec covers all three staff sections and reuses existing endpoints.
-- [ ] No new packages, build tools or business logic in the browser.
-- [ ] Acceptance criteria match CLI/API behaviour.
-- [ ] Safety rules cover untrusted text and error display.
-- [ ] Tests can run offline without a real model.
+- [x] Spec covers all three staff sections and reuses existing endpoints.
+- [x] No new packages, build tools or business logic in the browser.
+- [x] Acceptance criteria match CLI/API behaviour.
+- [x] Safety rules cover untrusted text and error display.
+- [x] Tests can run offline without a real model.
