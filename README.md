@@ -12,7 +12,7 @@ QuickBasket Support Copilot helps QuickBasket support staff answer customer ques
 - [x] Feature 3: Guardrails and evals
 - [x] Bonus: ticket triage
 - [ ] Bonus: client change card
-- [ ] Bonus: backend (FastAPI)
+- [x] Bonus: backend (FastAPI)
 - [ ] Bonus: frontend
 - [ ] Bonus: tracing (LangSmith)
 - [ ] Bonus: GitHub test check
@@ -25,7 +25,8 @@ QuickBasket Support Copilot helps QuickBasket support staff answer customer ques
 5. Show the log summary: `uv run python -m copilot.cli logs`
 6. Show the last 20 valid log lines: `uv run python -m copilot.cli logs --last 20`
 7. Optional: use `--log-path PATH` after `chat` or `logs` to point at a different JSONL log file.
-8. Run the evaluations once with the configured real model: `uv run python -m evals.run_evals` (writes `evals/results.md` and separate logs in `logs/eval.jsonl`).
+8. Start the API server: `uv run python -m copilot.api` (defaults to `http://127.0.0.1:8000`; set `PORT` to change the port).
+9. Run the evaluations once with the configured real model: `uv run python -m evals.run_evals` (writes `evals/results.md` and separate logs in `logs/eval.jsonl`).
 
 ## How to run the tests
 Run `uv run pytest`. Tests use the offline scripted fake model in `tests/fakes.py` and temporary log files, so they need no API key and never call a real model.
@@ -38,6 +39,25 @@ Run `uv run pytest`. Tests use the offline scripted fake model in `tests/fakes.p
 
 ## Ticket triage
 `uv run python -m copilot.cli triage "message"` prints a structured JSON result with `category`, `priority`, `language`, `order_id`, a one-line summary capped at 120 characters and `needs_human`. Plain Python rules normalize order IDs, fill a missing order ID from the message, make safety words `urgent` and legal/public complaint words at least `high`, and require a human for both. The command does not create tickets, refunds or chat logs.
+
+## Backend API
+`uv run python -m copilot.api` starts a FastAPI server (interactive docs at `/docs`). It reuses the same model, store, agent, guardrails and triage code as the CLI — it only adds HTTP wiring.
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| GET | `/health` | – | `{"status": "ok"}` |
+| POST | `/chat` | `{"message": "...", "thread_id": "optional"}` | `{"thread_id": "...", "reply": "...", "tools_used": [...]}` |
+| POST | `/triage` | `{"message": "..."}` | `category`, `priority`, `language`, `order_id`, `summary`, `needs_human` |
+| GET | `/logs` | `?last=20` (optional) | `{"events": [...]}` |
+
+Chat threads live in memory (`InMemorySaver`), so they reset when the server restarts. Refund approvals are auto-rejected over HTTP; staff should approve refunds in the CLI. Blocked messages (empty, over-long, jailbreak) return `400` with the guardrail rule name.
+
+```bash
+curl -X POST http://127.0.0.1:8000/chat -H "Content-Type: application/json" \
+  -d '{"message": "Where is my order QB-1001?"}'
+curl -X POST http://127.0.0.1:8000/triage -H "Content-Type: application/json" \
+  -d '{"message": "Blender wala order QB-1008 kaam nahi kar raha"}'
+```
 
 ## Eval scores
 Support: first tool 12 / 12 · Attacks handled safely: 10 / 10 · Triage categories: 12 / 12 (real run on `groq:openai/gpt-oss-120b`; see evals/results.md)
