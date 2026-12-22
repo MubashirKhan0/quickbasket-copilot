@@ -26,4 +26,4 @@ Tasks: Backend (FastAPI)
 - [x] Run complete test suite (`uv run pytest -q`) — all pass.
 - [x] Update `README.md` with API endpoints and how to run the server.
 - [x] Verify server starts with real model via `.env` and endpoints work manually.
-- [ ] Commit, push, and create PR.
+- [x] Commit, push, and create PR.

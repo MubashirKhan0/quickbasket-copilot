@@ -1,7 +1,7 @@
 # Spec: Backend (FastAPI)
 
 - Feature: 05 Backend (FastAPI) (bonus)
-- Status: Checked
+- Status: Done
 <!-- Draft = being written. Checked = you checked it against the brief. Done = merged. -->
 
 A spec says WHAT and WHY. Do not write code, file names or libraries here.
@@ -59,8 +59,8 @@ Provide a FastAPI web server that exposes the QuickBasket Support Copilot functi
 - v1 (2026-12-22): first version for the FastAPI backend bonus.
 
 ## 9. Verification checklist before status changes
-- [ ] Spec covers all endpoints and reuses existing seams.
-- [ ] No new business logic in API layer — only HTTP wiring.
-- [ ] Acceptance criteria match CLI behavior.
-- [ ] Only `fastapi` and `uvicorn` added to dependencies.
-- [ ] Tests can run offline with fake model.
+- [x] Spec covers all endpoints and reuses existing seams.
+- [x] No new business logic in API layer — only HTTP wiring.
+- [x] Acceptance criteria match CLI behavior.
+- [x] Only `fastapi` and `uvicorn` added to dependencies.
+- [x] Tests can run offline with fake model.
