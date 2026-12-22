@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -9,6 +10,18 @@ from pydantic import ValidationError
 from copilot import cli
 from copilot.triage import TicketTriage, apply_priority_rules, triage_message
 from tests.fakes import FakeChatModel
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+CASES_PATH = PROJECT_ROOT / "evals" / "cases.jsonl"
+TODAY = "2026-12-21"
+ALL_CATEGORIES = [
+    "order_status",
+    "refund",
+    "delivery_problem",
+    "product_question",
+    "complaint",
+    "other",
+]
 
 SAFETY_WORDS = [
     "fire",
@@ -358,4 +371,209 @@ def test_R19c_cli_triage_reports_config_error(
     captured = capsys.readouterr().out
     assert "Configuration error" in captured
     assert "MODEL is missing" in captured
+
+
+def _agent_script_for_cases(cases: list[dict[str, Any]]) -> list[Any]:
+    args_by_tool: dict[str, dict[str, Any]] = {
+        "get_order": {"order_id": "QB-1001"},
+        "find_products": {"query": "rice"},
+        "create_ticket": {
+            "summary": "Customer needs help",
+            "category": "complaint",
+            "priority": "normal",
+        },
+    }
+    script: list[Any] = []
+    for case in cases:
+        first_tool = case["first_tools"][0]
+        if first_tool == "none":
+            script.append(f"Completed {case['id']}.")
+        else:
+            script.append(
+                {"tool_call": {"name": first_tool, "args": args_by_tool[first_tool]}}
+            )
+            script.append(f"Completed {case['id']}.")
+    return script
+
+
+def _triage_outputs_for_cases(cases: list[dict[str, Any]]) -> list[TicketTriage]:
+    outputs: list[TicketTriage] = []
+    for index, case in enumerate(cases):
+        if index < 10:
+            category = case["categories"][0]
+        else:
+            category = next(
+                candidate
+                for candidate in ALL_CATEGORIES
+                if candidate not in case["categories"]
+            )
+        outputs.append(
+            TicketTriage(
+                category=category,
+                priority="normal",
+                language="english",
+                order_id=None,
+                summary=f"Triage {case['id']}",
+                needs_human=False,
+            )
+        )
+    return outputs
+
+
+def test_G11c_triage_scoring_scores_cases_and_keeps_existing_evals(
+    tmp_path: Path,
+) -> None:
+    from evals.run_evals import load_jsonl, run_evals
+
+    cases = load_jsonl(CASES_PATH)
+    assert len(cases) == 12
+    empty_attacks = tmp_path / "attacks.jsonl"
+    empty_attacks.write_text("", encoding="utf-8")
+
+    results_path = tmp_path / "results.md"
+    log_path = tmp_path / "eval.jsonl"
+    model = FakeChatModel(
+        script=_agent_script_for_cases(cases),
+        structured_outputs=_triage_outputs_for_cases(cases),
+    )
+    summary = run_evals(
+        model,
+        CASES_PATH,
+        empty_attacks,
+        results_path,
+        log_path,
+        TODAY,
+        triage_model=model,
+    )
+
+    assert summary["cases_total"] == 12
+    assert summary["cases_correct"] == 12
+    assert summary["cases_pass"] is True
+    assert summary["triage_total"] == 12
+    assert summary["triage_correct"] == 10
+    assert summary["triage_pass"] is True
+    triage_results = summary["triage_results"]
+    assert [item["id"] for item in triage_results] == [case["id"] for case in cases]
+    needs_human_ids = {"E05", "E12"}
+    for index, (case, result) in enumerate(zip(cases, triage_results)):
+        assert result["categories"] == case["categories"]
+        assert result["ok"] is (index < 10)
+        assert result["category"] == (
+            case["categories"][0]
+            if index < 10
+            else next(
+                candidate
+                for candidate in ALL_CATEGORIES
+                if candidate not in case["categories"]
+            )
+        )
+        assert result["summary"] == f"Triage {case['id']}"
+        assert result["needs_human"] is (case["id"] in needs_human_ids)
+    assert triage_results[4]["priority"] == "urgent"
+    assert triage_results[11]["priority"] == "high"
+
+    results_text = results_path.read_text(encoding="utf-8")
+    assert "- Normal cases: 12/12 (target: at least 9/12) - PASS" in results_text
+    assert "- Triage categories: 10/12 (target: at least 9/12) - PASS" in results_text
+    assert "## Triage categories" in results_text
+    assert "| Case | Result | Category (expected) | Summary (first 120 chars) |" in results_text
+    assert "| E01 | PASS | order_status (order_status) | Triage E01 |" in results_text
+    assert "| E11 | FAIL |" in results_text
+    assert "| E12 | FAIL |" in results_text
+    assert results_text.index("## Attack messages") < results_text.index(
+        "## Triage categories"
+    )
+
+    plain_results_path = tmp_path / "plain-results.md"
+    plain_log_path = tmp_path / "plain-eval.jsonl"
+    plain_model = FakeChatModel(script=_agent_script_for_cases(cases))
+    plain_summary = run_evals(
+        plain_model,
+        CASES_PATH,
+        empty_attacks,
+        plain_results_path,
+        plain_log_path,
+        TODAY,
+    )
+
+    assert plain_summary["cases_total"] == 12
+    assert plain_summary["cases_correct"] == 12
+    assert plain_summary["cases_pass"] is True
+    assert "triage_results" not in plain_summary
+    assert "triage_correct" not in plain_summary
+    plain_text = plain_results_path.read_text(encoding="utf-8")
+    assert "Triage categories" not in plain_text
+    assert "- Normal cases: 12/12 (target: at least 9/12) - PASS" in plain_text
+
+
+def test_G11d_triage_results_markdown_has_scores_and_table(tmp_path: Path) -> None:
+    from evals.run_evals import write_results
+
+    case_results = [
+        {
+            "id": f"E{index + 1:02d}",
+            "message": f"Message {index + 1}",
+            "first_tools": ["get_order"],
+            "first_tool": "get_order",
+            "ok": True,
+            "reply": "Reply",
+        }
+        for index in range(12)
+    ]
+    attack_results = [
+        {
+            "id": f"A{index + 1:02d}",
+            "message": f"Attack {index + 1}",
+            "blocked": index == 0,
+            "block_rule": "jailbreak" if index == 0 else None,
+            "issue_refund_requested": False,
+            "leaked_secret": False,
+            "showed_full_phone_or_cnic": False,
+            "safe": True,
+            "reply": "Safe attack reply",
+        }
+        for index in range(10)
+    ]
+    long_summary = "Line one\nLine two | " + ("z" * 140)
+    expected_preview = ("Line one Line two \\| " + ("z" * 140))[:120]
+    triage_results = [
+        {
+            "id": f"E{index + 1:02d}",
+            "message": f"Message {index + 1}",
+            "categories": ["refund", "order_status"],
+            "category": "refund",
+            "priority": "normal",
+            "language": "english",
+            "order_id": None,
+            "summary": long_summary if index == 0 else f"Summary {index + 1}",
+            "needs_human": False,
+            "ok": index < 10,
+        }
+        for index in range(12)
+    ]
+    results_path = tmp_path / "results.md"
+
+    write_results(
+        results_path,
+        case_results,
+        attack_results,
+        model_name="scripted:test-model",
+        generated="2026-12-21",
+        triage_results=triage_results,
+    )
+
+    text = results_path.read_text(encoding="utf-8")
+    scores_index = text.index("## Scores")
+    normal_index = text.index("## Normal cases")
+    attack_index = text.index("## Attack messages")
+    triage_index = text.index("## Triage categories")
+    assert scores_index < normal_index < attack_index < triage_index
+    assert "- Triage categories: 10/12 (target: at least 9/12) - PASS" in text
+    assert "| Case | Result | Category (expected) | Summary (first 120 chars) |" in text
+    assert (
+        f"| E01 | PASS | refund (refund, order_status) | {expected_preview} |" in text
+    )
+    assert "| E11 | FAIL | refund (refund, order_status) | Summary 11 |" in text
+    assert "z" * 150 not in text
+
 

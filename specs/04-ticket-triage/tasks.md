@@ -8,8 +8,8 @@ Tasks: Ticket triage
 - [x] Add failing tests for triage_message calling with_structured_output once and CLI triage printing the result plus config error handling.
 - [x] Add triage_message(text, model) and the triage CLI subcommand in copilot/cli.py.
 3. Triage evaluation scoring (G11 bonus)
-- [ ] Add failing tests for opt-in triage case scoring and triage Markdown scores/table without breaking existing eval tests.
-- [ ] Add run_triage_case and opt-in triage scoring in evals/run_evals.py; enable it in main().
+- [x] Add failing tests for opt-in triage case scoring and triage Markdown scores/table without breaking existing eval tests.
+- [x] Add run_triage_case and opt-in triage scoring in evals/run_evals.py; enable it in main().
 4. Full verification and completion
 - [ ] Run the complete test suite and fix regressions.
 - [ ] Run the real-model evaluation once with configured credentials; save triage scores and category results to evals/results.md.
