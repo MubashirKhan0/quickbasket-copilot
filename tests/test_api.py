@@ -1,14 +1,13 @@
 from __future__ import annotations
 
-import json
+import tempfile
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
 
 from copilot.api import create_app
-from copilot.config import get_model
+from copilot.logs import safe_log_event
 from copilot.store import Store
 from tests.fakes import FakeChatModel
 
@@ -240,9 +239,6 @@ def test_triage_rejects_too_long_message(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_logs_endpoint_returns_recent_events(monkeypatch: pytest.MonkeyPatch) -> None:
-    import tempfile
-    from copilot.logs import safe_log_event
-
     fake_model = FakeChatModel(script=["unused"])
     monkeypatch.setattr("copilot.api.get_model_dependency", lambda: fake_model)
     monkeypatch.setattr("copilot.api.get_store_dependency", lambda: Store(today="2026-12-21"))
@@ -274,9 +270,6 @@ def test_logs_endpoint_returns_recent_events(monkeypatch: pytest.MonkeyPatch) ->
 
 
 def test_logs_endpoint_returns_all_when_no_last(monkeypatch: pytest.MonkeyPatch) -> None:
-    import tempfile
-    from copilot.logs import safe_log_event
-
     fake_model = FakeChatModel(script=["unused"])
     monkeypatch.setattr("copilot.api.get_model_dependency", lambda: fake_model)
     monkeypatch.setattr("copilot.api.get_store_dependency", lambda: Store(today="2026-12-21"))
@@ -314,6 +307,3 @@ def test_logs_endpoint_handles_missing_file(monkeypatch: pytest.MonkeyPatch) -> 
     assert resp.status_code == 200
     data = resp.json()
     assert data["events"] == []
-
-
-
