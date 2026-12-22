@@ -12,6 +12,7 @@ Add a small Pydantic structured-output module for triage, then enforce R20 to R2
 |---|---|---|
 | `copilot/triage.py` | new | `TicketTriage` Pydantic model, `apply_priority_rules(triage, text)` for R20 to R23, and `triage_message(text, model)` for one structured-output call plus rules |
 | `copilot/cli.py` | changed | Add `triage "message"` command that loads the configured model through the existing seam and prints the triage result |
+| `copilot/config.py` | changed | Add a 60-second provider request timeout so a stuck live request fails clearly instead of hanging forever |
 | `evals/run_evals.py` | changed | Add opt-in triage case scoring, summary keys, results Markdown triage score/table, and enable triage in `main()` |
 | `tests/test_triage.py` | new | Offline tests for `TicketTriage`, R20 to R23 rules, structured call, CLI command and eval triage scoring |
 | `evals/results.md` | changed at end | Real-model run updated once with triage scores and category results |
@@ -121,4 +122,4 @@ Test notes:
 - Order ID extraction regex can match partial digits; use digit boundaries and normalize through `normalize_order_id`/formatting tests.
 - Existing Feature 3 evaluation tests use fake models without structured outputs; triage scoring is opt-in in `run_evals` and enabled in `main()`, so existing first-tool/attack tests stay valid.
 - Triage rules must stay plain Python after the model call; tests call `apply_priority_rules` directly so model behavior does not hide rule bugs.
-- Real eval uses free quota; run it once at the end with `.env` and keep logs in ignored `logs/eval.jsonl`.
+- Real eval uses free quota; run it once at the end with `.env` and keep logs in ignored `logs/eval.jsonl`. A live Groq request hung for 48 minutes during the first triage evaluation, so `copilot/config.py` now sets a 60-second provider timeout; if the provider still fails or rate-limits, the run is reported and retried only when quota is available.
