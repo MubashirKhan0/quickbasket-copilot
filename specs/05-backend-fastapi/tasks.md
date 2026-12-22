@@ -7,10 +7,10 @@ Tasks: Backend (FastAPI)
 - [ ] Verify `uv run python -m copilot.api` starts server and `/health` returns ok.
 
 2. Implement `/chat` endpoint with existing agent seam
-- [ ] Add failing tests for `/chat`: new thread, existing thread, guardrail rejections (empty, too long, jailbreak).
-- [ ] Implement `chat_endpoint` using `build_agent`, `InMemorySaver`, and the same streaming logic as CLI.
-- [ ] Wire model/store via FastAPI dependencies (`get_model_dependency`, `get_store_dependency`).
-- [ ] All chat tests pass with `FakeChatModel`.
+- [x] Add failing tests for `/chat`: new thread, existing thread, guardrail rejections (empty, too long, jailbreak).
+- [x] Implement `chat_endpoint` using `build_agent`, `InMemorySaver`, and the same streaming logic as CLI.
+- [x] Wire model/store via FastAPI dependencies (`get_model_dependency`, `get_store_dependency`).
+- [x] All chat tests pass with `FakeChatModel`.
 
 3. Implement `/triage` endpoint with existing triage seam
 - [ ] Add failing tests for `/triage`: structured result, priority rules (safety/legal words).
