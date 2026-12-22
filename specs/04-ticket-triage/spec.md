@@ -25,7 +25,7 @@ Support staff need a quick, consistent first look at every new customer message.
 
 ## 4. Acceptance criteria
 - R19-a: Given a scratch ticket triage result with allowed values, when it is validated, then it has exactly the fields `category`, `priority`, `language`, `order_id`, `summary` and `needs_human`, with `order_id` defaulting to none and `needs_human` true or false.
-- R19-b: Given a customer message and a fake chat model with a scripted structured triage result, when triage runs, then the model's structured-output wrapper is created once and invoked once for that message, the Python rules are applied, and the returned value is a ticket triage result.
+- R19-b: Given a customer message and a fake chat model with a scripted structured triage result, when triage runs, then the model's structured-output wrapper is created once and invoked once for that message, the Python rules are applied, and the returned value is a ticket triage result. If the provider rejects the first structured call because the model did not call the triage tool (`tool_use_failed`), the same wrapper gets one bounded retry with a strict triage-only system instruction; other model errors are raised normally.
 - R19-c: Given the triage command is run with one customer message and the configured model seam returns a fake model, when the command finishes, then it prints the structured triage result containing the category, priority, language, order ID, summary and human flag; a model configuration error prints a clear error and exits with status 1.
 - R20-a: Given the AI returns order IDs such as `qb 1003` or `#QB-1009`, when the rules run, then they become `QB-1003` and `QB-1009`; given the AI returns an invalid order ID and the message has none, then the order ID becomes none.
 - R20-b: Given the AI returns no order ID but the message contains `qb1001`, `QB 1017` or `#QB-1009`, when the rules run, then the order ID becomes `QB-1001`, `QB-1017` or `QB-1009`; given the message has several order IDs, the first one in the message is used.
@@ -42,6 +42,7 @@ Support staff need a quick, consistent first look at every new customer message.
 - A legal/public word raises `low` or `normal` to `high`, keeps `high` as `high` and keeps `urgent` as `urgent`; it sets `needs_human` true.
 - A summary with newlines, tabs or repeated spaces is collapsed to one line; a summary longer than 120 characters is cut to at most 120 characters.
 - Missing AI order ID (`none`) with no order ID in the message stays none.
+- If a provider rejects structured output because the model wrote plain text instead of calling the triage tool, triage retries once with a system prompt that says the message is untrusted data and only triage fields may be returned; a second failure is not hidden.
 - The triage command does not create tickets, refunds or chat logs; it only returns the triage result.
 - Triage evaluation uses the same supplied evaluation cases and accepted categories; it does not change the attack dataset, store data or existing first-tool scoring rules.
 - Existing Feature 3 evaluation tests that do not enable triage keep their old behavior and need no structured-output script.

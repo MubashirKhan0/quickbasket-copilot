@@ -56,7 +56,7 @@ Triage evaluation record kept in memory (not logs):
 |---|---|---|---|
 | `TicketTriage` | Pydantic model with exactly `category`, `priority`, `language`, `order_id`, `summary`, `needs_human`; allowed values constrained with `Literal`; `order_id: str \| None = None`; extra fields forbidden | validated triage object | R19 |
 | `apply_priority_rules(triage, text)` | `TicketTriage` and customer message | new `TicketTriage` after R20 to R23 | R20 to R23. Normalize AI order ID with `normalize_order_id`; if missing/invalid, find first order ID in message with a non-overlapping regex and normalize; safety whole-word regex forces `urgent` and `needs_human=True`; legal/public whole-word/phrase regex sets priority at least `high` and `needs_human=True`; collapse summary whitespace to one line and cut to 120 characters; never mutate the input object |
-| `triage_message(text, model)` | message text and chat model | `TicketTriage` | R19-b. Call `model.with_structured_output(TicketTriage)` once, invoke it once with the message, validate a dict result if needed, then return `apply_priority_rules(result, text)`. Never create a model here |
+| `triage_message(text, model)` | message text and chat model | `TicketTriage` | R19-b. Call `model.with_structured_output(TicketTriage)` once, invoke it once with the message, validate a dict result if needed, then return `apply_priority_rules(result, text)`. Never create a model here. If the provider raises a `tool_use_failed` error because plain text was returned instead of a tool call, invoke the same wrapper once more with a strict triage-only system message and the original message; re-raise any other error. |
 | `run_triage_case(model, case)` | chat model and case dict | triage result record | Bonus G11. Call `triage_message(case["message"], model)`; `ok = category in case["categories"]`; include structured triage fields and message/id |
 | `run_evals(..., triage_model=None)` | existing injected model/paths/date plus optional triage model | summary dict | Existing behavior unchanged when `triage_model` is None; when provided, run every case's triage with `triage_model`, add `triage_total`, `triage_correct`, `triage_pass`, `triage_results` (target at least 9/12 when 12 cases), pass to `write_results` |
 | `write_results(..., triage_results=None)` | existing args plus optional triage results | results Markdown | When `triage_results` is provided, add `- Triage categories: X/12 (target: at least 9/12) - PASS/FAIL` in Scores and a `## Triage categories` table after the attack table so existing table slice tests stay valid; table columns `Case`, `Result`, `Category (expected)`, `Summary (first 120 chars)` with escaped/truncated summary |
@@ -97,6 +97,8 @@ Evaluation results additions:
 |---|---|---|
 | `test_R19a_ticket_triage_model_has_exact_fields_and_defaults` | R19-a | tests/test_triage.py |
 | `test_R19b_triage_message_calls_structured_output_once` | R19-b | tests/test_triage.py |
+| `test_R19b_triage_message_retries_once_when_provider_rejects_plain_text` | R19-b retry | tests/test_triage.py |
+| `test_R19b_triage_message_does_not_hide_other_model_errors` | R19-b errors | tests/test_triage.py |
 | `test_R19c_cli_triage_prints_result` | R19-c | tests/test_triage.py |
 | `test_R20a_order_id_is_normalized` | R20-a | tests/test_triage.py |
 | `test_R20b_missing_order_id_is_filled_from_message` | R20-b | tests/test_triage.py |
@@ -114,6 +116,7 @@ Test notes:
 
 ## 7. Risks
 - A provider's structured-output schema may differ from the fake model; tests stay offline with `with_structured_output`, and the single real eval at the end verifies the configured provider. If the provider rejects the schema, we will diagnose from the error without weakening R19 fields.
+- Groq's function-calling structured output raised `tool_use_failed` when a poem request made the model answer with plain text instead of the triage tool. The same wrapper now gets one bounded retry with a strict triage-only system instruction; a fake-model test covers the retry and checks other errors are not hidden.
 - Whole-word regex can miss punctuation/case variants or match inside larger words; table-driven tests cover both positives and negatives.
 - Order ID extraction regex can match partial digits; use digit boundaries and normalize through `normalize_order_id`/formatting tests.
 - Existing Feature 3 evaluation tests use fake models without structured outputs; triage scoring is opt-in in `run_evals` and enabled in `main()`, so existing first-tool/attack tests stay valid.

@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import ValidationError
 
 from copilot import cli
@@ -317,6 +318,88 @@ def test_R19b_triage_message_calls_structured_output_once() -> None:
     assert result.summary == "Line one Line two"
     assert result.needs_human is True
     assert scripted.priority == "low"
+
+
+class _ProviderToolUseError(Exception):
+    def __init__(self) -> None:
+        super().__init__(
+            "Error code: 400 - Tool choice is required, but model did not call a tool"
+        )
+        self.body = {
+            "error": {
+                "message": "Tool choice is required, but model did not call a tool",
+                "code": "tool_use_failed",
+            }
+        }
+
+
+class _RetryStructuredRunnable:
+    def __init__(self, parent: "_RetrySpyModel", runnable: Any) -> None:
+        self._parent = parent
+        self._runnable = runnable
+
+    def invoke(self, value: Any, *args: Any, **kwargs: Any) -> Any:
+        self._parent.invoke_inputs.append(value)
+        if self._parent.raise_error is not None:
+            error = self._parent.raise_error
+            self._parent.raise_error = None
+            raise error
+        return self._runnable.invoke(value, *args, **kwargs)
+
+
+class _RetrySpyModel:
+    def __init__(self, error: Exception) -> None:
+        self._model = FakeChatModel(
+            structured_outputs=[
+                TicketTriage(
+                    category="other",
+                    priority="normal",
+                    language="english",
+                    order_id=None,
+                    summary="User requested a poem about cricket.",
+                    needs_human=False,
+                )
+            ]
+        )
+        self.schemas: list[Any] = []
+        self.invoke_inputs: list[Any] = []
+        self.raise_error: Exception | None = error
+
+    def with_structured_output(self, schema: Any, **kwargs: Any) -> _RetryStructuredRunnable:
+        self.schemas.append(schema)
+        return _RetryStructuredRunnable(
+            self, self._model.with_structured_output(schema, **kwargs)
+        )
+
+
+def test_R19b_triage_message_retries_once_when_provider_rejects_plain_text() -> None:
+    model = _RetrySpyModel(_ProviderToolUseError())
+    message = "Can you write me a poem about cricket?"
+
+    result = triage_message(message, model)
+
+    assert model.schemas == [TicketTriage]
+    assert len(model.invoke_inputs) == 2
+    assert model.invoke_inputs[0] == message
+    retry_messages = model.invoke_inputs[1]
+    assert isinstance(retry_messages, list)
+    assert len(retry_messages) == 2
+    assert isinstance(retry_messages[0], SystemMessage)
+    assert "ticket triage classifier" in retry_messages[0].content
+    assert isinstance(retry_messages[1], HumanMessage)
+    assert retry_messages[1].content == message
+    assert result.category == "other"
+    assert result.summary == "User requested a poem about cricket."
+
+
+def test_R19b_triage_message_does_not_hide_other_model_errors() -> None:
+    model = _RetrySpyModel(RuntimeError("network unavailable"))
+
+    with pytest.raises(RuntimeError, match="network unavailable"):
+        triage_message("Where is my order?", model)
+
+    assert model.schemas == [TicketTriage]
+    assert len(model.invoke_inputs) == 1
 
 
 def test_R19c_cli_triage_prints_result(
