@@ -10,6 +10,7 @@ load_dotenv()
 
 
 SUPPORTED_PROVIDERS = {"groq", "google_genai"}
+REQUEST_TIMEOUT_SECONDS = 60
 
 
 def _read_requests_per_minute() -> int:
@@ -72,6 +73,7 @@ def get_model():
             model=model_name,
             api_key=api_key,
             max_retries=3,
+            timeout=REQUEST_TIMEOUT_SECONDS,
             rate_limiter=rate_limiter,
         )
 
@@ -83,6 +85,7 @@ def get_model():
         model_provider="google_genai",
         api_key=api_key,
         max_retries=3,
+        timeout=REQUEST_TIMEOUT_SECONDS,
         rate_limiter=rate_limiter,
     )
 
