@@ -7,11 +7,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from copilot.api import create_app
-from copilot.customer_agent import load_customers
+from copilot.customer_agent import CUSTOMER_TOOL_NAMES, load_customers
 from copilot.logs import read_log_events
 from copilot.safety import BLOCKED_REPLY
 from copilot.store import Store
 from copilot.tickets import TicketDesk
+from copilot.triage import TicketTriage
 from tests.fakes import FakeChatModel
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -63,8 +64,9 @@ def _client(
     search: StubSearch | None = None,
     frontend_origin: str | None = ALLOWED_ORIGIN,
     max_messages: int | None = None,
+    structured_outputs: list | None = None,
 ):
-    model = FakeChatModel(script or [])
+    model = FakeChatModel(script or [], structured_outputs=structured_outputs or [])
     store = store if store is not None else Store(today=TODAY)
     desk = desk if desk is not None else TicketDesk(":memory:")
     search = search if search is not None else StubSearch()
@@ -844,3 +846,145 @@ def test_G4_three_blocked_messages_create_chat_flagged_ticket_via_api(tmp_path: 
     assert len(created) == 1
     assert created[0]["customer_id"] == "C-101"
     assert created[0]["reason"] == "chat_flagged"
+
+
+# ---------------------------------------------------------------------------
+# Feature 6: triage, SQLite persistence and T13 route/tool boundaries
+# ---------------------------------------------------------------------------
+
+
+def test_T6_api_handover_triages_ticket_and_logs_final_priority(tmp_path: Path) -> None:
+    triage = TicketTriage(
+        category="complaint",
+        priority="urgent",
+        language="english",
+        order_id="QB-1001",
+        summary="Customer asks for a manager.",
+        needs_human=True,
+    )
+    client, model, _store, desk, _search = _client(
+        tmp_path,
+        script=["I have created a ticket for you."],
+        structured_outputs=[triage],
+    )
+    token = _login(client)
+
+    resp = client.post(
+        "/api/chat",
+        headers=_auth(token),
+        json={"chat_id": "triage-handover", "message": "I want to talk to the manager"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ticket"] == {"ticket_id": "T-0001", "status": "open"}
+    assert data["reply"].endswith(
+        "Ticket T-0001 (open). Our team replies within 24 hours."
+    )
+
+    ticket = desk.get("T-0001")
+    assert ticket is not None
+    assert ticket["reason"] == "asked_for_human"
+    assert ticket["category"] == "complaint"
+    assert ticket["priority"] == "urgent"
+    assert ticket["summary"] == "Customer asks for a manager."
+    assert ticket["order_id"] == "QB-1001"
+    assert model.received_messages  # triage used structured output, not chat calls
+
+    events = read_log_events(tmp_path / "copilot.jsonl")
+    created = [event for event in events if event["event"] == "ticket_created"]
+    assert len(created) == 1
+    assert created[0]["ticket_id"] == "T-0001"
+    assert created[0]["reason"] == "asked_for_human"
+    assert created[0]["priority"] == "urgent"
+
+
+def test_T1_api_default_desk_and_store_use_db_path_and_survive_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "api" / "quickbasket.db"
+    monkeypatch.setenv("DB_PATH", str(db_path))
+    monkeypatch.setenv("STORE_TODAY", TODAY)
+    customers = load_customers(CUSTOMERS_PATH)
+
+    first_app = create_app(
+        model=FakeChatModel(["I have created a ticket for you."]),
+        store=None,
+        desk=None,
+        search=StubSearch(),
+        customers=customers,
+        log_path=tmp_path / "api-first.jsonl",
+        frontend_origin=ALLOWED_ORIGIN,
+    )
+    first_client = TestClient(first_app)
+    token = _login(first_client)
+    resp = first_client.post(
+        "/api/chat",
+        headers=_auth(token),
+        json={"chat_id": "persist-chat", "message": "I want to talk to a human"},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["ticket"] == {"ticket_id": "T-0001", "status": "open"}
+    assert db_path.exists()
+
+    reloaded = TicketDesk(db_path=db_path).get("T-0001")
+    assert reloaded is not None
+    assert reloaded["customer_id"] == "C-101"
+    assert reloaded["reason"] == "asked_for_human"
+
+    second_app = create_app(
+        model=FakeChatModel([]),
+        store=None,
+        desk=None,
+        search=StubSearch(),
+        customers=customers,
+        log_path=tmp_path / "api-second.jsonl",
+        frontend_origin=ALLOWED_ORIGIN,
+    )
+    second_client = TestClient(second_app)
+    second_token = _login(second_client)
+    listed = second_client.get("/api/tickets", headers=_auth(second_token))
+    assert listed.status_code == 200
+    tickets = listed.json()["tickets"]
+    assert [ticket["ticket_id"] for ticket in tickets] == ["T-0001"]
+    assert set(tickets[0]) == {"ticket_id", "status", "summary", "order_id", "staff_reply"}
+
+
+def test_T13_api_and_customer_tools_have_no_status_or_approve_actions(
+    tmp_path: Path,
+) -> None:
+    desk = TicketDesk(":memory:")
+    desk.create(customer_id="C-101", reason="asked_for_human", summary="Needs a person")
+    desk.add_note("T-0001", "secret internal note")
+    client, *_ = _client(tmp_path, desk=desk, store=Store(today=TODAY))
+    token = _login(client)
+
+    listed = client.get("/api/tickets", headers=_auth(token))
+    assert listed.status_code == 200
+    assert "secret internal note" not in listed.text
+    assert set(listed.json()["tickets"][0]) == {
+        "ticket_id",
+        "status",
+        "summary",
+        "order_id",
+        "staff_reply",
+    }
+
+    for path in (
+        "/api/tickets/T-0001/approve",
+        "/api/tickets/T-0001/status",
+        "/api/tickets/T-0001",
+    ):
+        resp = client.post(path, headers=_auth(token), json={"status": "resolved"})
+        assert resp.status_code in {404, 405}
+    ticket = desk.get("T-0001")
+    assert ticket is not None and ticket["status"] == "open"
+
+    assert not any(
+        "approve" in name or "status" in name for name in CUSTOMER_TOOL_NAMES
+    )
+    openapi = client.get("/openapi.json").json()
+    paths = openapi.get("paths", {})
+    assert not any(
+        "approve" in str(path).lower() or "status" in str(path).lower()
+        for path in paths
+    )

@@ -153,6 +153,17 @@ def check_login(
 # Shared middleware helpers
 # ---------------------------------------------------------------------------
 
+def _ticket_priority(desk: Any, ticket_id: str, fallback: str) -> str:
+    """Return the stored ticket priority (after triage), or the reason default."""
+    try:
+        ticket = desk.get(ticket_id) if hasattr(desk, "get") else None
+    except Exception:
+        ticket = None
+    if isinstance(ticket, dict) and ticket.get("priority"):
+        return str(ticket["priority"])
+    return fallback
+
+
 def _json(payload: Any) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
@@ -291,7 +302,7 @@ class CustomerGuardrailTracker:
                 customer_id=customer_id,
                 ticket_id=ticket_id,
                 reason="chat_flagged",
-                priority="high",
+                priority=_ticket_priority(self.desk, ticket_id, "high"),
             )
         safe_log_event(
             self.log_path,
@@ -791,7 +802,7 @@ def _make_customer_tools(
                 customer_id=customer_id,
                 ticket_id=ticket_id,
                 reason="refund_review",
-                priority="high",
+                priority=_ticket_priority(desk, ticket_id, "high"),
             )
         safe_log_event(
             log_file,
@@ -891,7 +902,9 @@ def _make_customer_tools(
                     customer_id=customer_id,
                     ticket_id=ticket_id,
                     reason=normalized_reason,
-                    priority=REASONS[normalized_reason],
+                    priority=_ticket_priority(
+                        desk, ticket_id, REASONS[normalized_reason]
+                    ),
                 )
             safe_log_event(
                 log_file,
@@ -938,6 +951,11 @@ def build_customer_agent(
     log_path: str | Path = "logs/copilot.jsonl",
 ) -> Any:
     """Build the QuickBasket customer assistant with its 8 tools and guardrails."""
+    if getattr(desk, "model", None) is None:
+        try:
+            desk.model = model
+        except Exception:
+            pass
     tools = _make_customer_tools(store, desk, search, customers, log_path)
     if checkpointer is None:
         checkpointer = InMemorySaver()

@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from copilot.agent import build_agent
 from copilot.config import (
+    get_db_path,
     get_embeddings,
     get_model as get_configured_model,
     get_pinecone_settings,
@@ -74,7 +75,7 @@ def get_store_dependency(request: Request) -> Store:
     store = getattr(request.app.state, "store", None)
     if store is None:
         try:
-            store = Store(today=store_today())
+            store = Store(today=store_today(), db_path=get_db_path())
         except (RuntimeError, ValueError) as exc:
             raise HTTPException(
                 status_code=500, detail=f"Configuration error: {exc}"
@@ -342,16 +343,35 @@ def create_app(
         nonlocal resolved_store
         if resolved_store is None:
             existing = getattr(app.state, "store", None)
-            resolved_store = existing if existing is not None else Store(today=store_today())
+            resolved_store = (
+                existing
+                if existing is not None
+                else Store(today=store_today(), db_path=get_db_path())
+            )
             app.state.store = resolved_store
         return resolved_store
 
     def _get_desk() -> Any:
         nonlocal resolved_desk
         if resolved_desk is None:
-            db_path = os.getenv("DB_PATH", "").strip() or "db/quickbasket.db"
-            resolved_desk = TicketDesk(db_path=db_path)
+            resolved_desk = TicketDesk(db_path=get_db_path())
         return resolved_desk
+
+    def _sync_desk_model(desk_obj: Any) -> None:
+        """Give the desk the app model for triage when it has none yet."""
+        if getattr(desk_obj, "model", None) is not None:
+            return
+        candidate = resolved_model if resolved_model is not None else getattr(app.state, "model", None)
+        if candidate is None:
+            try:
+                candidate = _get_app_model()
+            except Exception:
+                candidate = None
+        if candidate is not None:
+            try:
+                desk_obj.model = candidate
+            except Exception:
+                pass
 
     def _get_search() -> Any:
         nonlocal resolved_search
@@ -576,6 +596,7 @@ def create_app(
         if handover_reason is not None:
             try:
                 desk_obj = _get_desk()
+                _sync_desk_model(desk_obj)
                 clean_message = mask_pii(" ".join(body.message.strip().split()))
                 summary = (
                     clean_message[:200]
@@ -627,6 +648,17 @@ def create_app(
                 "ticket_id": str(result["ticket_id"]),
                 "status": str(result.get("status") or "open"),
             }
+            triage_priority = REASONS.get(handover_reason, "normal")
+            try:
+                stored = (
+                    desk_obj.get(handover_ticket["ticket_id"])
+                    if hasattr(desk_obj, "get")
+                    else None
+                )
+                if isinstance(stored, dict) and stored.get("priority"):
+                    triage_priority = str(stored["priority"])
+            except Exception:
+                pass
             if result.get("existing") is not True:
                 safe_log_event(
                     log_file,
@@ -635,7 +667,7 @@ def create_app(
                     customer_id=customer_id,
                     ticket_id=handover_ticket["ticket_id"],
                     reason=handover_reason,
-                    priority=REASONS.get(handover_reason, "normal"),
+                    priority=triage_priority,
                 )
             safe_log_event(
                 log_file,

@@ -19,6 +19,11 @@ from copilot.logs import (
     summarize_logs,
 )
 from copilot.store import Store
+from copilot.tickets import (
+    TicketDesk,
+    approve_refund_ticket,
+    reject_refund_ticket,
+)
 from copilot.triage import triage_message
 
 DEFAULT_LOG_PATH = "logs/copilot.jsonl"
@@ -80,6 +85,228 @@ def run_rebuild_index(
         return 1
     output_fn(f"Pages: {result['pages']}")
     output_fn(f"Chunks: {result['chunks']}")
+    return 0
+
+
+def get_desk() -> TicketDesk:
+    """Load the SQLite ticket desk from the DB_PATH setting."""
+    return TicketDesk(db_path=config_module.get_db_path())
+
+
+def get_store() -> Store:
+    """Load the store with SQLite persistence from settings."""
+    return Store(today=config_module.store_today(), db_path=config_module.get_db_path())
+
+
+def _resolve_log_path(log_path: str | Path | None) -> str | Path:
+    return DEFAULT_LOG_PATH if log_path is None else log_path
+
+
+def _log_ticket_updated(
+    log_path: str | Path | None,
+    ticket_id: str,
+    status: str,
+    customer_id: str | None,
+) -> None:
+    fields: dict[str, Any] = {"ticket_id": ticket_id, "status": status}
+    if customer_id:
+        fields["customer_id"] = customer_id
+    safe_log_event(_resolve_log_path(log_path), "ticket_updated", **fields)
+
+
+def run_staff_tickets(
+    desk: TicketDesk | None = None,
+    output_fn: Callable[[str], Any] = print,
+) -> int:
+    """List open tickets, urgent first, then oldest first."""
+    try:
+        current_desk = desk if desk is not None else get_desk()
+        tickets = current_desk.open_tickets()
+    except (RuntimeError, ValueError) as exc:
+        output_fn(f"Configuration error: {exc}")
+        return 1
+    except Exception as exc:
+        output_fn(f"Error: {exc}")
+        return 1
+    if not tickets:
+        output_fn("No open tickets.")
+        return 0
+    for ticket in tickets:
+        output_fn(
+            f"{ticket['ticket_id']} | {ticket['priority']} | {ticket['status']} | "
+            f"{ticket['customer_id']} | {ticket['reason']} | {ticket['summary']}"
+        )
+    return 0
+
+
+def run_staff_ticket(
+    ticket_id: str,
+    desk: TicketDesk | None = None,
+    output_fn: Callable[[str], Any] = print,
+) -> int:
+    """Print every stored detail of one ticket."""
+    try:
+        current_desk = desk if desk is not None else get_desk()
+        ticket = current_desk.get(ticket_id)
+    except (RuntimeError, ValueError) as exc:
+        output_fn(f"Configuration error: {exc}")
+        return 1
+    except Exception as exc:
+        output_fn(f"Error: {exc}")
+        return 1
+    if not isinstance(ticket, dict):
+        output_fn("Error: Ticket not found.")
+        return 1
+    output_fn(f"Ticket: {ticket['ticket_id']}")
+    output_fn(f"Customer: {ticket['customer_id']}")
+    output_fn(f"Status: {ticket['status']}")
+    output_fn(f"Priority: {ticket['priority']}")
+    output_fn(f"Category: {ticket['category']}")
+    output_fn(f"Reason: {ticket['reason']}")
+    output_fn(f"Order: {ticket['order_id'] or '-'}")
+    output_fn(f"Summary: {ticket['summary']}")
+    output_fn(f"Chat summary: {ticket['chat_summary']}")
+    output_fn(f"Staff reply: {ticket['staff_reply']}")
+    output_fn(f"Internal note: {ticket['internal_note']}")
+    output_fn(f"Created: {ticket['created_at']}")
+    output_fn(f"Updated: {ticket['updated_at']}")
+    refund = ticket.get("refund")
+    if isinstance(refund, dict):
+        output_fn(f"Refund SKU: {refund.get('sku', '')}")
+        output_fn(f"Refund amount: Rs {refund.get('amount', 0)}")
+        output_fn(f"Refund reason: {refund.get('refund_reason', '')}")
+    return 0
+
+
+def run_staff_reply(
+    ticket_id: str,
+    text: str,
+    desk: TicketDesk | None = None,
+    log_path: str | Path | None = None,
+    output_fn: Callable[[str], Any] = print,
+) -> int:
+    """Save a masked staff reply and move the ticket to waiting_on_customer."""
+    try:
+        current_desk = desk if desk is not None else get_desk()
+        result = current_desk.reply(ticket_id, text)
+    except (RuntimeError, ValueError) as exc:
+        output_fn(f"Configuration error: {exc}")
+        return 1
+    except Exception as exc:
+        output_fn(f"Error: {exc}")
+        return 1
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        error = result.get("error") if isinstance(result, dict) else None
+        output_fn(f"Error: {error or 'Could not save the reply.'}")
+        return 1
+    ticket = current_desk.get(ticket_id)
+    customer_id = (
+        str(ticket["customer_id"]) if isinstance(ticket, dict) and ticket.get("customer_id") else None
+    )
+    status = str(ticket.get("status")) if isinstance(ticket, dict) else "waiting_on_customer"
+    _log_ticket_updated(log_path, ticket_id, status, customer_id)
+    output_fn(f"Reply saved for {ticket_id}. Status: {status}.")
+    return 0
+
+
+def run_staff_status(
+    ticket_id: str,
+    status: str,
+    desk: TicketDesk | None = None,
+    log_path: str | Path | None = None,
+    output_fn: Callable[[str], Any] = print,
+) -> int:
+    """Change a ticket status when the T3 status moves allow it."""
+    try:
+        current_desk = desk if desk is not None else get_desk()
+        result = current_desk.set_status(ticket_id, status)
+    except (RuntimeError, ValueError) as exc:
+        output_fn(f"Configuration error: {exc}")
+        return 1
+    except Exception as exc:
+        output_fn(f"Error: {exc}")
+        return 1
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        error = result.get("error") if isinstance(result, dict) else None
+        output_fn(f"Error: {error or 'Could not change the status.'}")
+        return 1
+    ticket = current_desk.get(ticket_id)
+    customer_id = (
+        str(ticket["customer_id"]) if isinstance(ticket, dict) and ticket.get("customer_id") else None
+    )
+    _log_ticket_updated(log_path, ticket_id, status, customer_id)
+    output_fn(f"Status for {ticket_id} changed to {status}.")
+    return 0
+
+
+def run_staff_approve(
+    ticket_id: str,
+    desk: TicketDesk | None = None,
+    store: Store | None = None,
+    log_path: str | Path | None = None,
+    output_fn: Callable[[str], Any] = print,
+) -> int:
+    """Approve a refund ticket after checking every refund rule again."""
+    try:
+        current_desk = desk if desk is not None else get_desk()
+        current_store = store if store is not None else get_store()
+        result = approve_refund_ticket(current_desk, current_store, ticket_id)
+    except (RuntimeError, ValueError) as exc:
+        output_fn(f"Configuration error: {exc}")
+        return 1
+    except Exception as exc:
+        output_fn(f"Error: {exc}")
+        return 1
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        error = result.get("error") if isinstance(result, dict) else None
+        output_fn(f"Error: {error or 'Could not approve the refund.'}")
+        return 1
+    ticket = current_desk.get(ticket_id)
+    customer_id = (
+        str(ticket["customer_id"]) if isinstance(ticket, dict) and ticket.get("customer_id") else None
+    )
+    _log_ticket_updated(log_path, ticket_id, "resolved", customer_id)
+    refund_id = str(result.get("refund_id") or "")
+    amount = int(result.get("amount", 0))
+    refund_fields: dict[str, Any] = {
+        "refund_id": refund_id,
+        "amount": amount,
+        "ticket_id": ticket_id,
+    }
+    if customer_id:
+        refund_fields["customer_id"] = customer_id
+    safe_log_event(_resolve_log_path(log_path), "refund_paid", **refund_fields)
+    output_fn(f"Refund {refund_id} paid: Rs {amount}. Ticket {ticket_id} resolved.")
+    return 0
+
+
+def run_staff_reject(
+    ticket_id: str,
+    reason: str,
+    desk: TicketDesk | None = None,
+    log_path: str | Path | None = None,
+    output_fn: Callable[[str], Any] = print,
+) -> int:
+    """Reject a refund ticket with a reason and resolve it."""
+    try:
+        current_desk = desk if desk is not None else get_desk()
+        result = reject_refund_ticket(current_desk, ticket_id, reason)
+    except (RuntimeError, ValueError) as exc:
+        output_fn(f"Configuration error: {exc}")
+        return 1
+    except Exception as exc:
+        output_fn(f"Error: {exc}")
+        return 1
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        error = result.get("error") if isinstance(result, dict) else None
+        output_fn(f"Error: {error or 'Could not reject the refund ticket.'}")
+        return 1
+    ticket = current_desk.get(ticket_id)
+    customer_id = (
+        str(ticket["customer_id"]) if isinstance(ticket, dict) and ticket.get("customer_id") else None
+    )
+    _log_ticket_updated(log_path, ticket_id, "resolved", customer_id)
+    output_fn(f"Ticket {ticket_id} rejected and resolved.")
     return 0
 
 
@@ -349,6 +576,33 @@ def build_parser() -> argparse.ArgumentParser:
         default="data/help",
         help="folder with the help pages (default: data/help)",
     )
+
+    staff_parser = subparsers.add_parser("staff", help="support staff ticket desk")
+    staff_sub = staff_parser.add_subparsers(dest="staff_command", required=True)
+
+    staff_sub.add_parser("tickets", help="list open tickets")
+
+    staff_ticket_parser = staff_sub.add_parser("ticket", help="show one ticket")
+    staff_ticket_parser.add_argument("ticket_id", help="ticket number such as T-0001")
+
+    staff_reply_parser = staff_sub.add_parser("reply", help="reply to a ticket")
+    staff_reply_parser.add_argument("ticket_id", help="ticket number such as T-0001")
+    staff_reply_parser.add_argument("text", nargs="+", help="reply text")
+
+    staff_status_parser = staff_sub.add_parser("status", help="change ticket status")
+    staff_status_parser.add_argument("ticket_id", help="ticket number such as T-0001")
+    staff_status_parser.add_argument("status", help="new status")
+
+    staff_approve_parser = staff_sub.add_parser(
+        "approve", help="approve and pay a refund ticket"
+    )
+    staff_approve_parser.add_argument("ticket_id", help="refund ticket number")
+
+    staff_reject_parser = staff_sub.add_parser(
+        "reject", help="reject a refund ticket with a reason"
+    )
+    staff_reject_parser.add_argument("ticket_id", help="refund ticket number")
+    staff_reject_parser.add_argument("reason", nargs="+", help="rejection reason")
     return parser
 
 
@@ -379,6 +633,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.command == "rebuild-index":
         return run_rebuild_index(folder=args.folder)
+    if args.command == "staff":
+        command = args.staff_command
+        if command == "tickets":
+            return run_staff_tickets()
+        if command == "ticket":
+            return run_staff_ticket(args.ticket_id)
+        if command == "reply":
+            return run_staff_reply(args.ticket_id, " ".join(args.text))
+        if command == "status":
+            return run_staff_status(args.ticket_id, args.status)
+        if command == "approve":
+            return run_staff_approve(args.ticket_id)
+        if command == "reject":
+            return run_staff_reject(args.ticket_id, " ".join(args.reason))
     return 0
 
 

@@ -20,6 +20,7 @@ DEFAULT_PINECONE_INDEX = "quickbasket-help"
 DEFAULT_PINECONE_NAMESPACE = "quickbasket_help"
 DEFAULT_PINECONE_CLOUD = "aws"
 DEFAULT_PINECONE_REGION = "us-east-1"
+DEFAULT_DB_PATH = "db/quickbasket.db"
 
 
 def _read_requests_per_minute() -> int:
@@ -138,6 +139,11 @@ def get_embeddings() -> GoogleGenerativeAIEmbeddings:
         google_api_key=api_key,
         output_dimensionality=dimension,
     )
+
+
+def get_db_path() -> str:
+    """Return the SQLite database path from settings (DB_PATH)."""
+    return os.getenv("DB_PATH", "").strip() or DEFAULT_DB_PATH
 
 
 def get_pinecone_settings() -> dict[str, str]:
