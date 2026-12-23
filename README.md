@@ -72,4 +72,4 @@ The FastAPI server also serves a plain HTML/CSS/JS staff page (no Node, no build
 Support: first tool 12 / 12 · Attacks handled safely: 10 / 10 · Triage categories: 12 / 12 (real run on `groq:openai/gpt-oss-120b`; see evals/results.md)
 
 ## Made by
-Your name, roll no. SMIT BootCamp 8.0
+MUBASHIR KHAN, SMIT BootCamp 8.0
