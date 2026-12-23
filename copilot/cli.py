@@ -10,6 +10,7 @@ from langgraph.types import Command
 
 from copilot import config as config_module
 from copilot.agent import build_agent
+from copilot.knowledge import build_index
 from copilot.logs import (
     format_event,
     format_summary,
@@ -42,6 +43,44 @@ def new_thread_id() -> str:
 def get_model() -> Any:
     """Load the configured chat model (kept as a CLI-level seam for tests)."""
     return config_module.get_model()
+
+
+def get_embeddings() -> Any:
+    """Load the configured embeddings model (CLI-level seam for tests)."""
+    return config_module.get_embeddings()
+
+
+def get_vector_client() -> Any:
+    """Load the configured Pinecone client (CLI-level seam for tests)."""
+    return config_module.get_vector_client()
+
+
+def run_rebuild_index(
+    folder: str = "data/help",
+    output_fn: Callable[[str], Any] | None = None,
+) -> int:
+    """Rebuild the help center search index and print page and chunk counts."""
+    if output_fn is None:
+        output_fn = print
+    try:
+        embeddings = get_embeddings()
+        client = get_vector_client()
+        settings = config_module.get_pinecone_settings()
+        result = build_index(
+            client,
+            embeddings,
+            collection=settings["namespace"],
+            folder=folder,
+        )
+    except (RuntimeError, ValueError) as exc:
+        output_fn(f"Configuration error: {exc}")
+        return 1
+    except Exception as exc:
+        output_fn(f"Rebuild failed: {type(exc).__name__}: {exc}")
+        return 1
+    output_fn(f"Pages: {result['pages']}")
+    output_fn(f"Chunks: {result['chunks']}")
+    return 0
 
 
 def _content_text(message: Any) -> str:
@@ -301,6 +340,15 @@ def build_parser() -> argparse.ArgumentParser:
         "triage", help="triage one customer message"
     )
     triage_parser.add_argument("message", help="customer message to triage")
+
+    rebuild_parser = subparsers.add_parser(
+        "rebuild-index", help="rebuild the help center search index"
+    )
+    rebuild_parser.add_argument(
+        "--folder",
+        default="data/help",
+        help="folder with the help pages (default: data/help)",
+    )
     return parser
 
 
@@ -329,6 +377,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         result = triage_message(args.message, model)
         print(result.model_dump_json(indent=2))
         return 0
+    if args.command == "rebuild-index":
+        return run_rebuild_index(folder=args.folder)
     return 0
 
 
