@@ -13,3 +13,6 @@ __pycache__/
 logs/
 
 .DS_Store
+
+# Phase 2: local SQLite database (Pinecone vectors live in the cloud)
+db/

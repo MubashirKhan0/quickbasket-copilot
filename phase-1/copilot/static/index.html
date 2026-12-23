@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QuickBasket Support Copilot</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="stylesheet" href="styles.css?v=1">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 9l2 10h14l2-10"></path>
+            <path d="M8 9V7a4 4 0 0 1 8 0v2"></path>
+            <path d="M9 13h6"></path>
+          </svg>
+        </div>
+        <div>
+          <h1>QuickBasket <span>Support Copilot</span></h1>
+          <p class="tagline">Staff console for orders, products, refunds and triage</p>
+        </div>
+      </div>
+      <div id="health-pill" class="status-pill status-offline" role="status" aria-live="polite">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="health-text">Checking server…</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <nav class="tabs" role="tablist" aria-label="Copilot sections">
+      <button type="button" class="tab is-active" role="tab" id="tab-chat" data-tab="chat" aria-selected="true" aria-controls="panel-chat">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
+        Chat
+      </button>
+      <button type="button" class="tab" role="tab" id="tab-triage" data-tab="triage" aria-selected="false" aria-controls="panel-triage" tabindex="-1">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0l-7.2-7.2A2 2 0 0 1 3 12V5a2 2 0 0 1 2-2h7a2 2 0 0 1 1.4.6l7.2 7.2a2 2 0 0 1 0 2.6z"></path><circle cx="7.5" cy="7.5" r="1.2"></circle></svg>
+        Triage
+      </button>
+      <button type="button" class="tab" role="tab" id="tab-logs" data-tab="logs" aria-selected="false" aria-controls="panel-logs" tabindex="-1">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16"></path><path d="M4 12h16"></path><path d="M4 18h10"></path></svg>
+        Logs
+      </button>
+    </nav>
+
+    <!-- Chat -->
+    <section id="panel-chat" class="panel is-active" role="tabpanel" aria-labelledby="tab-chat">
+      <div class="panel-head">
+        <div>
+          <h2>Support chat</h2>
+          <p class="panel-hint">Ask about orders, products, delivery or refunds. Replies are prepared for staff, not sent to customers.</p>
+        </div>
+        <div class="head-actions">
+          <span class="thread-chip" id="thread-chip" title="Current thread ID">New thread</span>
+          <button type="button" class="btn btn-ghost" id="new-chat-btn">New chat</button>
+        </div>
+      </div>
+
+      <div id="chat-messages" class="chat-messages" aria-live="polite" aria-label="Conversation"></div>
+      <div id="chat-error" class="alert alert-error" role="alert" hidden></div>
+
+      <form id="chat-form" class="composer">
+        <label class="sr-only" for="chat-input">Customer message</label>
+        <textarea id="chat-input" rows="2" maxlength="1000" placeholder="Type a customer question…  (Enter to send, Shift+Enter for a new line)"></textarea>
+        <button type="submit" class="btn btn-primary" id="chat-send">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2 11 13"></path><path d="M22 2 15 22l-4-9-9-4z"></path></svg>
+          <span id="chat-send-label">Send</span>
+        </button>
+      </form>
+    </section>
+
+    <!-- Triage -->
+    <section id="panel-triage" class="panel" role="tabpanel" aria-labelledby="tab-triage" hidden>
+      <div class="panel-head">
+        <div>
+          <h2>Ticket triage</h2>
+          <p class="panel-hint">Turn one customer message into a structured ticket summary with priority and human-handling flag.</p>
+        </div>
+      </div>
+
+      <form id="triage-form" class="triage-form">
+        <label class="field-label" for="triage-input">Customer message</label>
+        <textarea id="triage-input" rows="3" maxlength="1000" placeholder="Paste the customer message here…"></textarea>
+        <div class="form-row">
+          <button type="submit" class="btn btn-primary" id="triage-submit">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"></path></svg>
+            <span id="triage-submit-label">Triage message</span>
+          </button>
+          <div class="examples">
+            <span class="hint">Try:</span>
+            <button type="button" class="chip-btn" data-example="Blender wala order QB-1008 kaam nahi kar raha, paise wapas chahiye">Blender not working</button>
+            <button type="button" class="chip-btn" data-example="There was smoke from my order QB-1017, please help!">Smoke from order</button>
+          </div>
+        </div>
+        <p class="hint">Safety words make priority urgent. Legal or public complaint words make priority at least high. Both need a human.</p>
+      </form>
+
+      <div id="triage-error" class="alert alert-error" role="alert" hidden></div>
+
+      <div id="triage-empty" class="empty-state">
+        <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0l-7.2-7.2A2 2 0 0 1 3 12V5a2 2 0 0 1 2-2h7a2 2 0 0 1 1.4.6l7.2 7.2a2 2 0 0 1 0 2.6z"></path><circle cx="7.5" cy="7.5" r="1.2"></circle></svg>
+        <p>No triage result yet. Send a message above to see category, priority, order ID and summary.</p>
+      </div>
+
+      <div id="triage-result" class="triage-result" hidden>
+        <div class="triage-grid">
+          <div class="triage-item">
+            <span class="field-label">Category</span>
+            <span class="badge badge-info" id="triage-category">—</span>
+          </div>
+          <div class="triage-item">
+            <span class="field-label">Priority</span>
+            <span class="badge" id="triage-priority">—</span>
+          </div>
+          <div class="triage-item">
+            <span class="field-label">Language</span>
+            <span class="badge badge-neutral" id="triage-language">—</span>
+          </div>
+          <div class="triage-item">
+            <span class="field-label">Order ID</span>
+            <span class="mono-value" id="triage-order-id">—</span>
+          </div>
+          <div class="triage-item">
+            <span class="field-label">Needs human</span>
+            <span class="badge" id="triage-needs-human">—</span>
+          </div>
+        </div>
+        <div class="triage-summary">
+          <span class="field-label">Summary</span>
+          <p id="triage-summary">—</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Logs -->
+    <section id="panel-logs" class="panel" role="tabpanel" aria-labelledby="tab-logs" hidden>
+      <div class="panel-head">
+        <div>
+          <h2>Recent logs</h2>
+          <p class="panel-hint">Privacy-safe audit events from the server log file. Personal data is already masked.</p>
+        </div>
+        <form id="logs-form" class="logs-controls">
+          <label for="logs-last">Show last</label>
+          <input id="logs-last" type="number" min="1" max="1000" value="20">
+          <button type="submit" class="btn btn-secondary" id="logs-refresh">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4"></path><path d="M21 3v6h-6"></path></svg>
+            <span id="logs-refresh-label">Refresh</span>
+          </button>
+        </form>
+      </div>
+
+      <div id="logs-error" class="alert alert-error" role="alert" hidden></div>
+
+      <div id="logs-empty" class="empty-state" hidden>
+        <p>No log events yet. Start a chat or triage a message to see events here.</p>
+      </div>
+
+      <div class="table-wrap">
+        <table class="logs-table" id="logs-table">
+          <thead>
+            <tr>
+              <th scope="col">Time</th>
+              <th scope="col">Event</th>
+              <th scope="col">Thread</th>
+              <th scope="col">Details</th>
+            </tr>
+          </thead>
+          <tbody id="logs-body"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    QuickBasket Support Copilot · Refund approvals stay in the CLI · Blocked messages are rejected before the model
+  </footer>
+
+  <script src="app.js?v=1"></script>
+</body>
+</html>
