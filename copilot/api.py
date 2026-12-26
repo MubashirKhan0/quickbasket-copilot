@@ -712,7 +712,11 @@ def create_app(
     return app
 
 
-app = create_app()
+app = create_app(
+    log_path="/tmp/copilot.jsonl"
+    if os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME")
+    else DEFAULT_LOG_PATH
+)
 
 
 def main() -> None:

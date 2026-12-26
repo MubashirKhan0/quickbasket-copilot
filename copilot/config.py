@@ -143,7 +143,14 @@ def get_embeddings() -> GoogleGenerativeAIEmbeddings:
 
 def get_db_path() -> str:
     """Return the SQLite database path from settings (DB_PATH)."""
-    return os.getenv("DB_PATH", "").strip() or DEFAULT_DB_PATH
+    configured = os.getenv("DB_PATH", "").strip()
+    if os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"):
+        if configured.startswith("/tmp/"):
+            return configured
+        return "/tmp/quickbasket.db"
+    if configured:
+        return configured
+    return DEFAULT_DB_PATH
 
 
 def get_pinecone_settings() -> dict[str, str]:
