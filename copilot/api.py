@@ -39,6 +39,7 @@ from copilot.triage import triage_message
 DEFAULT_LOG_PATH = "logs/copilot.jsonl"
 DEFAULT_PORT = 8000
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 
 DEFAULT_MAX_MESSAGES = 20
 MESSAGE_WINDOW_SECONDS = 10 * 60
@@ -706,6 +707,7 @@ def create_app(
             "ticket": ticket,
         }
 
+    app.mount("/web", StaticFiles(directory=WEB_DIR, html=True), name="customer-web")
     app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="frontend")
     return app
 
