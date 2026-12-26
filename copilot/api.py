@@ -32,6 +32,7 @@ from copilot.customer_agent import (
 from copilot.knowledge import HelpSearch
 from copilot.logs import read_log_events, safe_log_event
 from copilot.safety import BLOCKED_REPLY, check_input, mask_pii
+from copilot.staff_auth import StaffAuth
 from copilot.store import Store
 from copilot.tickets import REASONS, TicketDesk, detect_handover
 from copilot.triage import triage_message
@@ -127,6 +128,11 @@ class LogsResponse(BaseModel):
 class LoginRequest(BaseModel):
     customer_id: str
     last4: str
+
+
+class StaffLoginRequest(BaseModel):
+    username: str = Field(min_length=1)
+    password: str = Field(min_length=1)
 
 
 class CustomerChatRequest(BaseModel):
@@ -313,6 +319,7 @@ def create_app(
 
     app.state.model = model
     app.state.store = store
+    app.state.staff_auth = StaffAuth(get_db_path())
     resolved_model = model
     resolved_store = store
     resolved_desk = desk
@@ -429,6 +436,82 @@ def create_app(
     @app.get("/health")
     def health_endpoint() -> dict[str, str]:
         return {"status": "ok"}
+
+    def _require_staff(authorization: str | None = Header(default=None, alias="Authorization")) -> dict:
+        if not isinstance(authorization, str):
+            raise HTTPException(status_code=401, detail="Staff authentication required.")
+        match = AUTH_HEADER_PATTERN.fullmatch(authorization)
+        if match is None:
+            raise HTTPException(status_code=401, detail="Staff authentication required.")
+        principal = app.state.staff_auth.authenticate(match.group(1))
+        if principal is None:
+            raise HTTPException(status_code=401, detail="Staff session is invalid or expired.")
+        return principal
+
+    @app.post("/staff/login")
+    def staff_login(body: StaffLoginRequest) -> dict:
+        result = app.state.staff_auth.login(body.username, body.password)
+        if result is None:
+            raise HTTPException(status_code=401, detail="Invalid staff username or password.")
+        return result
+
+    @app.post("/staff/logout")
+    def staff_logout(
+        principal: dict = Depends(_require_staff),
+        authorization: str | None = Header(default=None, alias="Authorization"),
+    ) -> dict:
+        if authorization is not None:
+            match = AUTH_HEADER_PATTERN.fullmatch(authorization)
+            if match is not None:
+                app.state.staff_auth.logout(match.group(1))
+        return {"ok": True}
+
+    @app.get("/staff/me")
+    def staff_me(principal: dict = Depends(_require_staff)) -> dict:
+        return principal
+
+    @app.post("/staff/chat", response_model=ChatResponse)
+    def staff_chat_endpoint(
+        body: ChatRequest,
+        principal: dict = Depends(_require_staff),
+        model: Any = Depends(get_model_dependency),
+        store: Store = Depends(get_store_dependency),
+        checkpointer: Any = Depends(get_checkpointer),
+    ) -> ChatResponse:
+        _guard_message(body.message)
+        thread_id = body.thread_id or f"staff-{uuid.uuid4().hex[:12]}"
+        if body.thread_id is not None and not _thread_exists(checkpointer, thread_id):
+            raise HTTPException(status_code=404, detail="thread not found")
+        agent = build_agent(model, store, checkpointer=checkpointer)
+        reply, tools_used = _stream_chat_turn(agent, body.message, thread_id)
+        return ChatResponse(thread_id=thread_id, reply=reply, tools_used=tools_used)
+
+    @app.post("/staff/triage", response_model=TriageResponse)
+    def staff_triage_endpoint(
+        body: TriageRequest,
+        principal: dict = Depends(_require_staff),
+        model: Any = Depends(get_model_dependency),
+    ) -> TriageResponse:
+        _guard_message(body.message)
+        triage = triage_message(body.message, model)
+        return TriageResponse(
+            category=triage.category,
+            priority=triage.priority,
+            language=triage.language,
+            order_id=triage.order_id,
+            summary=triage.summary,
+            needs_human=triage.needs_human,
+        )
+
+    @app.get("/staff/logs", response_model=LogsResponse)
+    def staff_logs_endpoint(
+        principal: dict = Depends(_require_staff),
+        last: Optional[int] = Query(None, ge=1, le=1000),
+    ) -> LogsResponse:
+        events = read_log_events(str(log_file))
+        if last is not None:
+            events = events[-last:]
+        return LogsResponse(events=events)
 
     @app.post("/chat", response_model=ChatResponse)
     def chat_endpoint(

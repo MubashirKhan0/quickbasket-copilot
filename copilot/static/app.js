@@ -2,10 +2,16 @@
 
 (function () {
   const API = {
-    chat: "/chat",
-    triage: "/triage",
-    logs: "/logs",
+    staffLogin: "/staff/login",
+    staffLogout: "/staff/logout",
+    staffMe: "/staff/me",
+    chat: "/staff/chat",
+    triage: "/staff/triage",
+    logs: "/staff/logs",
     health: "/health",
+    legacyChat: "/chat",
+    legacyTriage: "/triage",
+    legacyLogs: "/logs",
   };
 
   const MAX_MESSAGE_CHARS = 1000;
@@ -13,6 +19,7 @@
   const HEALTH_INTERVAL_MS = 20000;
 
   const state = {
+    staffToken: sessionStorage.getItem("quickbasket_staff_token") || "",
     threadId: null,
     chatBusy: false,
     triageBusy: false,
@@ -92,6 +99,90 @@
 
   const NETWORK_ERROR =
     "Cannot reach the server. Start it with: uv run python -m copilot.api";
+
+  function staffHeaders(extra) {
+    const headers = Object.assign({}, extra || {});
+    if (state.staffToken) {
+      headers.Authorization = "Bearer " + state.staffToken;
+    }
+    return headers;
+  }
+
+  function showStaffLogin(message) {
+    state.staffToken = "";
+    sessionStorage.removeItem("quickbasket_staff_token");
+    $("staff-login-view").hidden = false;
+    $("staff-shell").hidden = true;
+    const error = $("staff-login-error");
+    if (message) {
+      showError(error, message);
+    } else {
+      hideError(error);
+    }
+  }
+
+  function showStaffShell() {
+    $("staff-login-view").hidden = true;
+    $("staff-shell").hidden = false;
+  }
+
+  async function handleStaffLogin(event) {
+    event.preventDefault();
+    const username = $("staff-username").value.trim();
+    const password = $("staff-password").value;
+    if (!username || !password) {
+      showError($("staff-login-error"), "Enter your username and password.");
+      return;
+    }
+    const submit = $("staff-login-submit");
+    submit.disabled = true;
+    try {
+      const response = await fetch(API.staffLogin, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: username, password: password }),
+      });
+      const data = await response.json();
+      if (!response.ok || !data.token) {
+        throw new Error(data.detail || "Invalid credentials.");
+      }
+      state.staffToken = data.token;
+      sessionStorage.setItem("quickbasket_staff_token", data.token);
+      showStaffShell();
+      initAuthenticatedShell();
+    } catch (error) {
+      showError($("staff-login-error"), error.message || "Unable to sign in.");
+    } finally {
+      submit.disabled = false;
+    }
+  }
+
+  async function handleStaffLogout() {
+    try {
+      await fetch(API.staffLogout, { method: "POST", headers: staffHeaders() });
+    } catch (error) {
+      // Clear local session regardless of network result.
+    }
+    showStaffLogin("");
+  }
+
+  async function verifyStaffSession() {
+    if (!state.staffToken) {
+      showStaffLogin("");
+      return;
+    }
+    try {
+      const response = await fetch(API.staffMe, { headers: staffHeaders() });
+      if (!response.ok) {
+        showStaffLogin("Your staff session expired. Sign in again.");
+        return;
+      }
+      showStaffShell();
+      initAuthenticatedShell();
+    } catch (error) {
+      showStaffLogin(NETWORK_ERROR);
+    }
+  }
 
   /* ---------------- Tabs ---------------- */
 
@@ -311,7 +402,7 @@
     try {
       const response = await fetch(API.chat, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: staffHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(payload),
       });
       if (!response.ok) {
@@ -450,7 +541,7 @@
     try {
       const response = await fetch(API.triage, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: staffHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ message: text }),
       });
       if (!response.ok) {
@@ -581,7 +672,9 @@
 
     setLogsBusy(true);
     try {
-      const response = await fetch(API.logs + "?last=" + encodeURIComponent(String(last)));
+      const response = await fetch(API.logs + "?last=" + encodeURIComponent(String(last)), {
+        headers: staffHeaders(),
+      });
       if (!response.ok) {
         showError(errorBox, await readError(response));
         return;
@@ -605,7 +698,13 @@
 
   /* ---------------- Start ---------------- */
 
-  function init() {
+  let authenticatedShellInitialized = false;
+
+  function initAuthenticatedShell() {
+    if (authenticatedShellInitialized) {
+      return;
+    }
+    authenticatedShellInitialized = true;
     initTabs();
     initChat();
     initTriage();
@@ -613,6 +712,15 @@
     showTab(tabFromHash(), false);
     checkHealth();
     window.setInterval(checkHealth, HEALTH_INTERVAL_MS);
+    const logout = $("staff-logout");
+    if (logout) {
+      logout.addEventListener("click", handleStaffLogout);
+    }
+  }
+
+  function init() {
+    $("staff-login-form").addEventListener("submit", handleStaffLogin);
+    verifyStaffSession();
   }
 
   if (document.readyState === "loading") {

@@ -8,6 +8,26 @@
   <link rel="stylesheet" href="styles.css?v=1">
 </head>
 <body>
+  <section id="staff-login-view" class="staff-login-view" aria-labelledby="staff-login-title">
+    <form id="staff-login-form" class="staff-login-card">
+      <div class="brand-mark" aria-hidden="true">QB</div>
+      <p class="eyebrow">QuickBasket Staff</p>
+      <h1 id="staff-login-title">Staff console login</h1>
+      <p class="staff-login-intro">Sign in with an authorized staff or administrator account.</p>
+      <label for="staff-username">Username</label>
+      <input id="staff-username" name="username" autocomplete="username" required>
+      <label for="staff-password">Password</label>
+      <input id="staff-password" name="password" type="password" autocomplete="current-password" required>
+      <p id="staff-login-error" class="alert alert-error" role="alert" hidden></p>
+      <button id="staff-login-submit" class="btn btn-primary" type="submit">Sign in</button>
+      <div class="staff-demo-credentials">
+        <strong>Demo credentials</strong>
+        <span>Staff: <code>staff</code> / <code>staff123</code></span>
+        <span>Admin: <code>admin</code> / <code>admin123</code></span>
+      </div>
+    </form>
+  </section>
+  <div id="staff-shell" hidden>
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
@@ -27,6 +47,7 @@
         <span class="status-dot" aria-hidden="true"></span>
         <span id="health-text">Checking server…</span>
       </div>
+      <button id="staff-logout" class="btn btn-ghost" type="button">Sign out</button>
     </div>
   </header>
 
@@ -177,6 +198,7 @@
   <footer class="footer">
     QuickBasket Support Copilot · Refund approvals stay in the CLI · Blocked messages are rejected before the model
   </footer>
+  </div>
 
   <script src="app.js?v=1"></script>
 </body>
