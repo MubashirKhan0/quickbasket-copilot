@@ -20,6 +20,13 @@ EVENT_LEVELS: dict[str, str] = {
     "prompt_leak_blocked": "WARNING",
     "chat_flagged": "WARNING",
     "error": "ERROR",
+    "login": "INFO",
+    "escalated": "INFO",
+    "ticket_created": "INFO",
+    "ticket_updated": "INFO",
+    "refund_paid": "INFO",
+    "refund_ticket": "INFO",
+    "rate_limited": "WARNING",
 }
 TEXT_LIMITS: dict[str, int] = {
     "message_in": 500,

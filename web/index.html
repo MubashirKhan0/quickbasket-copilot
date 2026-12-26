@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QuickBasket Help Chat</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Login screen -->
+  <section id="login-view" class="login-view" aria-labelledby="login-title">
+    <div class="login-card">
+      <div class="brand-row">
+        <span class="brand-mark" aria-hidden="true">QB</span>
+        <div>
+          <p class="eyebrow">QuickBasket</p>
+          <h1 id="login-title">Customer Help Chat</h1>
+        </div>
+      </div>
+      <p class="intro">Log in with your customer ID and the last 4 digits of the phone number on your account.</p>
+      <form id="login-form" class="login-form" novalidate>
+        <div class="field">
+          <label for="customer-id">Customer ID</label>
+          <input id="customer-id" name="customer_id" type="text" autocomplete="username" placeholder="e.g. C-101" required>
+        </div>
+        <div class="field">
+          <label for="last4">Last 4 digits of phone</label>
+          <input id="last4" name="last4" type="text" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" autocomplete="off" placeholder="4 digits" required>
+        </div>
+        <p id="login-error" class="alert alert-error" role="alert" hidden></p>
+        <button id="login-submit" class="btn btn-primary btn-block" type="submit">Log in</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- Logged-in app -->
+  <div id="app-view" class="app-view" hidden>
+    <header class="app-header">
+      <div class="brand-row">
+        <span class="brand-mark" aria-hidden="true">QB</span>
+        <div>
+          <p class="eyebrow">QuickBasket</p>
+          <h1>Customer Help Chat</h1>
+        </div>
+      </div>
+      <div class="customer-chip">
+        <span class="customer-label">Logged in as</span>
+        <strong id="customer-name"></strong>
+      </div>
+      <nav class="app-actions" aria-label="Chat actions">
+        <button id="my-tickets-btn" class="btn btn-secondary" type="button">My tickets</button>
+        <button id="new-chat-btn" class="btn btn-secondary" type="button">New chat</button>
+        <button id="logout-btn" class="btn btn-ghost" type="button">Log out</button>
+      </nav>
+    </header>
+
+    <main class="app-main">
+      <section id="chat-view" class="view chat-view" aria-label="Chat">
+        <div id="chat-messages" class="chat-messages" aria-live="polite" aria-label="Conversation"></div>
+        <p id="typing-indicator" class="typing-indicator" role="status" aria-live="polite" hidden>typing…</p>
+        <p id="chat-error" class="alert alert-error" role="alert" hidden></p>
+        <form id="chat-form" class="composer">
+          <label class="sr-only" for="chat-input">Message</label>
+          <textarea id="chat-input" name="message" rows="2" maxlength="2000" placeholder="Type your message…"></textarea>
+          <button id="chat-send" class="btn btn-primary" type="submit">Send</button>
+        </form>
+        <div class="chat-footer">
+          <button id="talk-to-person-btn" class="btn btn-secondary" type="button">Talk to a person</button>
+          <p class="hint">Need a human? We will create a support ticket for our team.</p>
+        </div>
+      </section>
+
+      <section id="tickets-view" class="view tickets-view" aria-labelledby="tickets-title" hidden>
+        <div class="view-head">
+          <div>
+            <h2 id="tickets-title">My tickets</h2>
+            <p class="hint">Tickets you created with our team and their latest replies.</p>
+          </div>
+          <div class="view-actions">
+            <button id="refresh-tickets-btn" class="btn btn-secondary" type="button">Refresh</button>
+            <button id="back-to-chat-btn" class="btn btn-primary" type="button">Back to chat</button>
+          </div>
+        </div>
+        <p id="tickets-error" class="alert alert-error" role="alert" hidden></p>
+        <p id="tickets-empty" class="empty-state" hidden>You have no tickets yet.</p>
+        <ul id="tickets-list" class="tickets-list" aria-live="polite"></ul>
+      </section>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

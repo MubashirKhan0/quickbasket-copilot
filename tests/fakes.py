@@ -1,12 +1,164 @@
 from __future__ import annotations
 
+import math
+from types import SimpleNamespace
 from typing import Any
 
+from langchain_core.embeddings import DeterministicFakeEmbedding
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import Runnable
 from pydantic import ConfigDict, Field, PrivateAttr
+
+
+def fake_embeddings() -> DeterministicFakeEmbedding:
+    """Return deterministic 64-dim fake embeddings for offline tests."""
+    return DeterministicFakeEmbedding(size=64)
+
+
+def _cosine(left: list[float], right: list[float]) -> float:
+    if len(left) != len(right):
+        raise ValueError("Vector dimensions do not match.")
+    dot = sum(a * b for a, b in zip(left, right))
+    left_norm = math.sqrt(sum(value * value for value in left)) or 1.0
+    right_norm = math.sqrt(sum(value * value for value in right)) or 1.0
+    return dot / (left_norm * right_norm)
+
+
+class FakePineconeIndex:
+    """In-memory stand-in for a Pinecone index handle."""
+
+    def __init__(self, dimension: int) -> None:
+        self.dimension = dimension
+        self.namespaces: dict[str, dict[str, dict[str, Any]]] = {}
+
+    def upsert(
+        self,
+        vectors: list[dict[str, Any]],
+        namespace: str | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        store = self.namespaces.setdefault(namespace or "", {})
+        for vector in vectors:
+            values = list(vector["values"])
+            if len(values) != self.dimension:
+                raise ValueError("Vector dimension does not match the index.")
+            store[str(vector["id"])] = {
+                "id": str(vector["id"]),
+                "values": values,
+                "metadata": dict(vector.get("metadata") or {}),
+            }
+        return {"upserted_count": len(vectors)}
+
+    def query(
+        self,
+        vector: list[float],
+        top_k: int = 3,
+        namespace: str | None = None,
+        include_metadata: bool = True,
+        **kwargs: Any,
+    ) -> SimpleNamespace:
+        store = self.namespaces.get(namespace or "", {})
+        matches: list[SimpleNamespace] = []
+        for item in store.values():
+            score = _cosine(list(vector), item["values"])
+            metadata = dict(item["metadata"]) if include_metadata else None
+            matches.append(
+                SimpleNamespace(id=item["id"], score=score, metadata=metadata)
+            )
+        matches.sort(key=lambda match: match.score, reverse=True)
+        return SimpleNamespace(matches=matches[:top_k])
+
+    def delete(
+        self,
+        ids: list[str] | None = None,
+        delete_all: bool | None = None,
+        namespace: str | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        key = namespace or ""
+        if delete_all:
+            self.namespaces.pop(key, None)
+        elif ids:
+            store = self.namespaces.get(key, {})
+            for vector_id in ids:
+                store.pop(str(vector_id), None)
+        return {}
+
+    def describe_index_stats(self) -> SimpleNamespace:
+        namespaces = {
+            name: SimpleNamespace(vector_count=len(vectors))
+            for name, vectors in self.namespaces.items()
+        }
+        return SimpleNamespace(namespaces=namespaces)
+
+
+class FakePineconeClient:
+    """In-memory Pinecone-compatible client; set fail_with to simulate outages."""
+
+    def __init__(self) -> None:
+        self._indexes: dict[str, FakePineconeIndex] = {}
+        self.created: list[dict[str, Any]] = []
+        self.deleted: list[str] = []
+        self.fail_with: str | None = None
+
+    def _check_failure(self) -> None:
+        if self.fail_with:
+            raise RuntimeError(self.fail_with)
+
+    def has_index(self, name: str) -> bool:
+        self._check_failure()
+        return name in self._indexes
+
+    def create_index(
+        self,
+        name: str,
+        dimension: int,
+        metric: str = "cosine",
+        spec: Any = None,
+        **kwargs: Any,
+    ) -> SimpleNamespace:
+        self._check_failure()
+        self._indexes[name] = FakePineconeIndex(dimension=int(dimension))
+        self.created.append(
+            {"name": name, "dimension": int(dimension), "metric": metric, "spec": spec}
+        )
+        return self.describe_index(name)
+
+    def describe_index(self, name: str) -> SimpleNamespace:
+        self._check_failure()
+        index = self._indexes.get(name)
+        if index is None:
+            raise RuntimeError(f"Index {name!r} not found.")
+        return SimpleNamespace(
+            name=name,
+            dimension=index.dimension,
+            metric="cosine",
+            host=f"fake-{name}.pinecone.local",
+            status=SimpleNamespace(ready=True, state="Ready"),
+        )
+
+    def delete_index(self, name: str, **kwargs: Any) -> None:
+        self._check_failure()
+        self._indexes.pop(name, None)
+        self.deleted.append(name)
+
+    def Index(self, name: str = "", host: str = "", **kwargs: Any) -> FakePineconeIndex:
+        self._check_failure()
+        index = self._indexes.get(name)
+        if index is None:
+            raise RuntimeError(f"Index {name!r} not found.")
+        return index
+
+    def list_indexes(self) -> list[SimpleNamespace]:
+        self._check_failure()
+        return [self.describe_index(name) for name in self._indexes]
+
+
+def memory_pinecone() -> FakePineconeClient:
+    """Return an empty in-memory Pinecone-compatible client."""
+    return FakePineconeClient()
 
 
 def _message_from_script(item: Any, turn: int) -> AIMessage:

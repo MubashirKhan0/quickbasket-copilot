@@ -1,9 +1,12 @@
 import os
+import sys
 
 from dotenv import load_dotenv
 from langchain.chat_models import init_chat_model
 from langchain_core.rate_limiters import InMemoryRateLimiter
+from langchain_google_genai import GoogleGenerativeAIEmbeddings
 from langchain_groq import ChatGroq
+from pinecone import Pinecone
 
 
 load_dotenv()
@@ -11,6 +14,13 @@ load_dotenv()
 
 SUPPORTED_PROVIDERS = {"groq", "google_genai"}
 REQUEST_TIMEOUT_SECONDS = 60
+DEFAULT_EMBEDDING_MODEL = "gemini-embedding-001"
+DEFAULT_EMBEDDING_DIM = 768
+DEFAULT_PINECONE_INDEX = "quickbasket-help"
+DEFAULT_PINECONE_NAMESPACE = "quickbasket_help"
+DEFAULT_PINECONE_CLOUD = "aws"
+DEFAULT_PINECONE_REGION = "us-east-1"
+DEFAULT_DB_PATH = "db/quickbasket.db"
 
 
 def _read_requests_per_minute() -> int:
@@ -97,5 +107,84 @@ def store_today() -> str:
     return value
 
 
+def _read_positive_int_setting(name: str, default: str) -> int:
+    raw = os.getenv(name, default).strip()
+    if not raw:
+        raise RuntimeError(f"{name} is missing. Set a whole number above zero.")
+    try:
+        value = int(raw)
+    except ValueError:
+        raise RuntimeError(f"{name} must be a whole number above zero.") from None
+    if value <= 0:
+        raise RuntimeError(f"{name} must be greater than zero.")
+    return value
+
+
+def get_embeddings() -> GoogleGenerativeAIEmbeddings:
+    """Return the configured Gemini embeddings model (no task_type override)."""
+    model = os.getenv("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL).strip()
+    if not model:
+        raise RuntimeError("EMBEDDING_MODEL is missing. Set it in .env.")
+    if ":" in model and model.split(":", 1)[0].lower() == "fastembed":
+        raise RuntimeError(
+            "EMBEDDING_MODEL uses the fastembed backup, which is not installed. "
+            "Use gemini-embedding-001 or ask the lead to add fastembed."
+        )
+    api_key = os.getenv("GOOGLE_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("GOOGLE_API_KEY is missing. Set it in .env.")
+    dimension = _read_positive_int_setting("EMBEDDING_DIM", str(DEFAULT_EMBEDDING_DIM))
+    return GoogleGenerativeAIEmbeddings(
+        model=model,
+        google_api_key=api_key,
+        output_dimensionality=dimension,
+    )
+
+
+def get_db_path() -> str:
+    """Return the SQLite database path from settings (DB_PATH)."""
+    return os.getenv("DB_PATH", "").strip() or DEFAULT_DB_PATH
+
+
+def get_pinecone_settings() -> dict[str, str]:
+    """Return Pinecone index, namespace and serverless location from settings."""
+    defaults = {
+        "index": ("PINECONE_INDEX", DEFAULT_PINECONE_INDEX),
+        "namespace": ("PINECONE_NAMESPACE", DEFAULT_PINECONE_NAMESPACE),
+        "cloud": ("PINECONE_CLOUD", DEFAULT_PINECONE_CLOUD),
+        "region": ("PINECONE_REGION", DEFAULT_PINECONE_REGION),
+    }
+    settings: dict[str, str] = {}
+    for key, (env_name, default) in defaults.items():
+        value = os.getenv(env_name, "").strip() or default
+        settings[key] = value
+    return settings
+
+
+def get_vector_client() -> Pinecone:
+    """Return the Pinecone client created from settings."""
+    api_key = os.getenv("PINECONE_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("PINECONE_API_KEY is missing. Set it in .env.")
+    return Pinecone(api_key=api_key)
+
+
+def check_rag() -> str:
+    """Embed one short query and verify Pinecone is reachable."""
+    embeddings = get_embeddings()
+    vector = embeddings.embed_query("QuickBasket help center check")
+    client = get_vector_client()
+    settings = get_pinecone_settings()
+    client.has_index(settings["index"])
+    return f"Embedding length: {len(vector)}\nPinecone OK"
+
+
 if __name__ == "__main__":
-    print(get_model().invoke("Reply with exactly: QuickBasket config OK").content)
+    if len(sys.argv) > 1 and sys.argv[1] == "rag":
+        try:
+            print(check_rag())
+        except Exception as exc:
+            print(f"RAG check failed: {exc}")
+            raise SystemExit(1) from None
+    else:
+        print(get_model().invoke("Reply with exactly: QuickBasket config OK").content)

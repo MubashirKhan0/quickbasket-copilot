@@ -10,7 +10,7 @@ from pydantic import BaseModel
 import copilot.config as config_module
 from copilot.config import get_model, store_today
 from copilot.store import Store
-from tests.fakes import FakeChatModel
+from tests.fakes import FakeChatModel, fake_embeddings, memory_pinecone
 
 
 # ---------------------------------------------------------------------------
@@ -247,3 +247,114 @@ def test_R40a_config_errors_name_setting_without_secret(monkeypatch: pytest.Monk
     with pytest.raises(RuntimeError) as missing_google_key:
         get_model()
     assert "GOOGLE_API_KEY" in str(missing_google_key.value)
+
+
+# ---------------------------------------------------------------------------
+# P3, P4, P5: Phase 2 embeddings, Pinecone client and offline fakes
+# ---------------------------------------------------------------------------
+
+def test_P3a_get_embeddings_uses_settings_without_task_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: dict[str, object] = {}
+
+    class DummyEmbeddings:
+        def __init__(self, **kwargs: object) -> None:
+            calls.update(kwargs)
+
+    monkeypatch.setenv("EMBEDDING_MODEL", "gemini-embedding-001")
+    monkeypatch.setenv("EMBEDDING_DIM", "768")
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-google-key")
+    monkeypatch.setattr(config_module, "GoogleGenerativeAIEmbeddings", DummyEmbeddings)
+
+    embeddings = config_module.get_embeddings()
+
+    assert isinstance(embeddings, DummyEmbeddings)
+    assert calls["model"] == "gemini-embedding-001"
+    assert calls["output_dimensionality"] == 768
+    assert calls["google_api_key"] == "test-google-key"
+    assert "task_type" not in calls
+
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="GOOGLE_API_KEY"):
+        config_module.get_embeddings()
+
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-google-key")
+    monkeypatch.setenv("EMBEDDING_DIM", "not-a-number")
+    with pytest.raises(RuntimeError, match="EMBEDDING_DIM"):
+        config_module.get_embeddings()
+
+
+def test_P3b_get_vector_client_requires_pinecone_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in ("PINECONE_INDEX", "PINECONE_NAMESPACE", "PINECONE_CLOUD", "PINECONE_REGION"):
+        monkeypatch.delenv(name, raising=False)
+
+    assert config_module.get_pinecone_settings() == {
+        "index": "quickbasket-help",
+        "namespace": "quickbasket_help",
+        "cloud": "aws",
+        "region": "us-east-1",
+    }
+
+    calls: list[dict[str, object]] = []
+
+    class DummyPinecone:
+        def __init__(self, **kwargs: object) -> None:
+            calls.append(dict(kwargs))
+
+    monkeypatch.setattr(config_module, "Pinecone", DummyPinecone)
+    monkeypatch.setenv("PINECONE_API_KEY", "pc-test-secret")
+
+    client = config_module.get_vector_client()
+
+    assert isinstance(client, DummyPinecone)
+    assert calls == [{"api_key": "pc-test-secret"}]
+
+    monkeypatch.delenv("PINECONE_API_KEY", raising=False)
+    with pytest.raises(RuntimeError) as missing_key:
+        config_module.get_vector_client()
+    assert "PINECONE_API_KEY" in str(missing_key.value)
+    assert "pc-test-secret" not in str(missing_key.value)
+
+
+def test_P4a_fake_embeddings_are_deterministic_and_64_dims() -> None:
+    embeddings = fake_embeddings()
+    first, second, third = embeddings.embed_documents(
+        ["delivery fee", "delivery fee", "refund policy"]
+    )
+
+    assert len(first) == 64
+    assert first == second
+    assert first != third
+    assert embeddings.embed_query("delivery fee") == first
+
+    client = memory_pinecone()
+    assert client.has_index("idx") is False
+    client.create_index(name="idx", dimension=3)
+    assert client.has_index("idx") is True
+
+    index = client.Index("idx")
+    index.upsert(
+        [
+            {
+                "id": "v1",
+                "values": [1.0, 0.0, 0.0],
+                "metadata": {"text": "hello"},
+            }
+        ],
+        namespace="ns",
+    )
+    result = index.query(vector=[1.0, 0.0, 0.0], top_k=3, namespace="ns")
+
+    assert result.matches[0].metadata["text"] == "hello"
+    assert result.matches[0].score == pytest.approx(1.0)
+
+
+def test_P5a_gitignore_ignores_db_and_has_no_qdrant_folder() -> None:
+    gitignore = Path(__file__).resolve().parent.parent / ".gitignore"
+    lines = [line.strip() for line in gitignore.read_text(encoding="utf-8").splitlines()]
+
+    assert "db/" in lines
+    assert all("qdrant_data" not in line for line in lines if not line.startswith("#"))

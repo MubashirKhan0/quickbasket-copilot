@@ -3,6 +3,10 @@ from __future__ import annotations
 import copy
 import json
 import re
+import sqlite3
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -78,7 +82,12 @@ def _parse_date(value: Any) -> date | None:
 class Store:
     """In-memory QuickBasket store with its own tickets and refunds."""
 
-    def __init__(self, data_dir: str | Path = "data", today: str | None = None) -> None:
+    def __init__(
+        self,
+        data_dir: str | Path = "data",
+        today: str | None = None,
+        db_path: str | Path | None = None,
+    ) -> None:
         self._data_path = self._resolve_data_dir(data_dir)
 
         today_text = store_today() if today is None else today
@@ -90,9 +99,92 @@ class Store:
         self._tickets: list[dict[str, Any]] = []
         self._refunds: list[dict[str, Any]] = []
 
+        self._db_path: str | None = (
+            str(db_path) if db_path is not None and str(db_path).strip() else None
+        )
+        self._lock = threading.RLock()
+        self._memory_conn: sqlite3.Connection | None = None
+        if self._db_path == ":memory:":
+            self._memory_conn = sqlite3.connect(":memory:", check_same_thread=False)
+            self._memory_conn.row_factory = sqlite3.Row
+        elif self._db_path is not None:
+            parent = Path(self._db_path).parent
+            if str(parent) not in {"", "."}:
+                parent.mkdir(parents=True, exist_ok=True)
+        if self._db_path is not None:
+            self._init_db()
+            self._load_db_state()
+
         self._products = self._load_products()
         self._product_by_sku = {product["sku"].upper(): product for product in self._products}
         self._orders = self._load_orders()
+
+    @contextmanager
+    def _db_connection(self) -> Iterator[sqlite3.Connection]:
+        with self._lock:
+            if self._memory_conn is not None:
+                yield self._memory_conn
+                self._memory_conn.commit()
+                return
+            assert self._db_path is not None
+            conn = sqlite3.connect(self._db_path)
+            conn.row_factory = sqlite3.Row
+            try:
+                yield conn
+                conn.commit()
+            finally:
+                conn.close()
+
+    def _init_db(self) -> None:
+        with self._db_connection() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS refunds (
+                    refund_id TEXT PRIMARY KEY,
+                    order_id TEXT NOT NULL,
+                    sku TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    amount INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS store_tickets (
+                    ticket_id TEXT PRIMARY KEY,
+                    summary TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    priority TEXT NOT NULL,
+                    order_id TEXT
+                );
+                """
+            )
+
+    def _load_db_state(self) -> None:
+        with self._db_connection() as conn:
+            refund_rows = conn.execute(
+                "SELECT refund_id, order_id, sku, reason, amount FROM refunds ORDER BY rowid"
+            ).fetchall()
+            ticket_rows = conn.execute(
+                "SELECT ticket_id, summary, category, priority, order_id "
+                "FROM store_tickets ORDER BY rowid"
+            ).fetchall()
+        self._refunds = [
+            {
+                "refund_id": str(row["refund_id"]),
+                "order_id": str(row["order_id"]),
+                "sku": str(row["sku"]),
+                "reason": str(row["reason"]),
+                "amount": int(row["amount"]),
+            }
+            for row in refund_rows
+        ]
+        self._tickets = [
+            {
+                "ticket_id": str(row["ticket_id"]),
+                "summary": str(row["summary"]),
+                "category": str(row["category"]),
+                "priority": str(row["priority"]),
+                "order_id": row["order_id"],
+            }
+            for row in ticket_rows
+        ]
 
     @staticmethod
     def _resolve_data_dir(data_dir: str | Path) -> Path:
@@ -268,17 +360,37 @@ class Store:
         if normalized_reason is None:
             return {"ok": False, "error": "This refund reason is not allowed."}
 
-        refund_id = f"RF-{len(self._refunds) + 1:04d}"
-        self._refunds.append(
-            {
-                "refund_id": refund_id,
-                "order_id": order["order_id"],
-                "sku": item["sku"],
-                "reason": normalized_reason,
-                "amount": check["amount"],
-            }
-        )
+        refund_id = f"RF-{self._next_refund_number():04d}"
+        refund = {
+            "refund_id": refund_id,
+            "order_id": order["order_id"],
+            "sku": item["sku"],
+            "reason": normalized_reason,
+            "amount": check["amount"],
+        }
+        if self._db_path is not None:
+            with self._db_connection() as conn:
+                conn.execute(
+                    "INSERT INTO refunds (refund_id, order_id, sku, reason, amount) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (
+                        refund["refund_id"],
+                        refund["order_id"],
+                        refund["sku"],
+                        refund["reason"],
+                        refund["amount"],
+                    ),
+                )
+        self._refunds.append(refund)
         return {"ok": True, "refund_id": refund_id, "amount": check["amount"]}
+
+    def _next_refund_number(self) -> int:
+        highest = 0
+        for refund in self._refunds:
+            match = re.fullmatch(r"RF-(\d+)", str(refund.get("refund_id", "")))
+            if match is not None:
+                highest = max(highest, int(match.group(1)))
+        return highest + 1
 
     def list_refunds(self) -> list[dict[str, Any]]:
         return copy.deepcopy(self._refunds)
@@ -314,16 +426,33 @@ class Store:
                 return {"ok": False, "error": "Order not found."}
             linked_order_id = normalized_id
 
-        ticket_id = f"T-{len(self._tickets) + 1:04d}"
-        self._tickets.append(
-            {
-                "ticket_id": ticket_id,
-                "summary": clean_summary,
-                "category": category.strip(),
-                "priority": priority.strip(),
-                "order_id": linked_order_id,
-            }
-        )
+        highest_ticket = 0
+        for existing in self._tickets:
+            match = re.fullmatch(r"T-(\d+)", str(existing.get("ticket_id", "")))
+            if match is not None:
+                highest_ticket = max(highest_ticket, int(match.group(1)))
+        ticket_id = f"T-{highest_ticket + 1:04d}"
+        ticket = {
+            "ticket_id": ticket_id,
+            "summary": clean_summary,
+            "category": category.strip(),
+            "priority": priority.strip(),
+            "order_id": linked_order_id,
+        }
+        if self._db_path is not None:
+            with self._db_connection() as conn:
+                conn.execute(
+                    "INSERT INTO store_tickets (ticket_id, summary, category, priority, order_id) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (
+                        ticket["ticket_id"],
+                        ticket["summary"],
+                        ticket["category"],
+                        ticket["priority"],
+                        ticket["order_id"],
+                    ),
+                )
+        self._tickets.append(ticket)
         return {"ok": True, "ticket_id": ticket_id}
 
     def list_tickets(self) -> list[dict[str, Any]]:
