@@ -1,7 +1,7 @@
 # Spec: Customer web chat
 
 - Feature: 07 Customer web chat (Phase 2)
-- Status: Checked
+- Status: Done
 <!-- Draft = being written. Checked = you checked it against the brief. Done = merged. -->
 
 > A spec says WHAT and WHY. Do not write code, file names or libraries here.

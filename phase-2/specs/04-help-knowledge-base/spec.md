@@ -1,7 +1,7 @@
 # Spec: Help center knowledge base (RAG)
 
 - Feature: 04 Help center knowledge base (Phase 2) — Pinecone vector store
-- Status: Checked
+- Status: Done
 <!-- Draft = being written. Checked = you checked it against the brief. Done = merged. -->
 
 > A spec says WHAT and WHY. Do not write code, file names or libraries here.

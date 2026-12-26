@@ -1,7 +1,7 @@
 # Spec: Borrow and return books
 
 - Feature: 01 Loans (example from a school library app, not Ration Desk)
-- Status: Checked
+- Status: Done
 
 > A spec says WHAT and WHY. No code, file names or libraries.
 
