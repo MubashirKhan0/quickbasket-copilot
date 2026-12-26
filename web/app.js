@@ -38,6 +38,8 @@
     dom.last4Input = document.getElementById("last4");
     dom.loginSubmit = document.getElementById("login-submit");
     dom.loginError = document.getElementById("login-error");
+    dom.demoAccount = document.getElementById("demo-account");
+    dom.demoApply = document.getElementById("demo-apply");
 
     dom.appView = document.getElementById("app-view");
     dom.customerName = document.getElementById("customer-name");
@@ -296,10 +298,15 @@
     if (state.loginBusy) {
       return;
     }
-    const customerId = dom.customerIdInput.value.trim();
+    const customerId = dom.customerIdInput.value.trim().toUpperCase();
     const last4 = dom.last4Input.value.trim();
+    dom.customerIdInput.value = customerId;
     if (!customerId || !last4) {
       showError(dom.loginError, LOGIN_REQUIRED_ERROR);
+      return;
+    }
+    if (!/^C-\d{3}$/i.test(customerId) || !/^\d{4}$/.test(last4)) {
+      showError(dom.loginError, "Use a customer ID such as C-101 and exactly 4 digits.");
       return;
     }
     hideError(dom.loginError);
@@ -318,6 +325,20 @@
     } finally {
       setLoginBusy(false);
     }
+  }
+
+  function applyDemoAccount() {
+    if (!dom.demoAccount || !dom.customerIdInput || !dom.last4Input) {
+      return;
+    }
+    const credentials = dom.demoAccount.value.split("|");
+    if (credentials.length !== 2) {
+      return;
+    }
+    dom.customerIdInput.value = credentials[0];
+    dom.last4Input.value = credentials[1];
+    hideError(dom.loginError);
+    dom.loginForm.requestSubmit();
   }
 
   function appendMessage(role, text, sources, ticket) {
@@ -607,6 +628,9 @@
 
   function bindEvents() {
     dom.loginForm.addEventListener("submit", handleLoginSubmit);
+    if (dom.demoApply) {
+      dom.demoApply.addEventListener("click", applyDemoAccount);
+    }
     dom.chatForm.addEventListener("submit", handleChatSubmit);
     dom.talkToPersonBtn.addEventListener("click", handleTalkToPerson);
     dom.newChatBtn.addEventListener("click", handleNewChat);

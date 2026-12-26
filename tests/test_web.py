@@ -65,6 +65,8 @@ def test_W1_W2_W5_W6_W7_page_has_required_controls_and_text() -> None:
         "last4",
         "login-submit",
         "login-error",
+        "demo-account",
+        "demo-apply",
         "app-view",
         "customer-name",
         "my-tickets-btn",
@@ -108,6 +110,8 @@ def test_W1_W2_W5_W6_W7_page_has_required_controls_and_text() -> None:
         "Back to chat",
     ):
         assert label.lower() in html.lower(), f"missing label: {label}"
+    for demo_name in ("Ayesha Siddiqui", "Bilal Ahmed", "Sana Tariq"):
+        assert demo_name in html
     assert "typing" in html.lower()
 
     for label_for in ("customer-id", "last4", "chat-input"):

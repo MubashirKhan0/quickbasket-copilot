@@ -30,6 +30,24 @@
         <p id="login-error" class="alert alert-error" role="alert" hidden></p>
         <button id="login-submit" class="btn btn-primary btn-block" type="submit">Log in</button>
       </form>
+      <div class="demo-login" aria-labelledby="demo-login-title">
+        <div class="demo-login-heading">
+          <div>
+            <p class="demo-login-label">Demo access</p>
+            <h2 id="demo-login-title">Use a seeded account</h2>
+          </div>
+        </div>
+        <label for="demo-account">Demo account</label>
+        <div class="demo-login-actions">
+          <select id="demo-account" name="demo_account">
+            <option value="C-101|4567">Ayesha Siddiqui — C-101</option>
+            <option value="C-102|5678">Bilal Ahmed — C-102</option>
+            <option value="C-103|6789">Sana Tariq — C-103</option>
+          </select>
+          <button id="demo-apply" class="btn btn-secondary" type="button">Apply &amp; log in</button>
+        </div>
+        <p class="demo-login-note">Applies seeded demo credentials and logs you in automatically.</p>
+      </div>
     </div>
   </section>
 
