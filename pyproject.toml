@@ -28,7 +28,7 @@ dev = [
 package = false
 
 [tool.vercel]
-entrypoint = "copilot.api:app"
+entrypoint = "app:app"
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
