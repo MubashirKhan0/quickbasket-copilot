@@ -12,4 +12,4 @@
 - [x] 6 (K6, K7, K8): Write failing tests for search results, cutoff and failures, then implement `HelpSearch` | Files: `tests/test_knowledge.py`, `copilot/knowledge.py` | Done when: K6/K7/K8 tests pass.
 - [x] 7 (K5): Add `rebuild-index` CLI command with test | Files: `copilot/cli.py`, `tests/test_knowledge.py` | Done when: CLI test passes and command prints pages/chunks.
 - [x] 8 (P7): Run full test suite and live check (`config rag`, `rebuild-index` twice) | Done when: all tests are green and live Pinecone index has 53 chunks without duplicates.
-- [ ] Last: after merge, set the spec status to Done | Done when: feature branch is merged and spec status is Done.
+- [x] Last: after merge, set the spec status to Done | Done when: feature branch is merged and spec status is Done.

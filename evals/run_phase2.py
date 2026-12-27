@@ -44,6 +44,40 @@ def _preview(text: Any, limit: int = 200) -> str:
     return " ".join(str(text or "").split()).replace("|", "\\|")[:limit]
 
 
+_NOT_FOUND_PHRASES = (
+    "not found",
+    "couldn't find",
+    "could not find",
+    "can't find",
+    "cannot find",
+    "unable to find",
+    "didn't find",
+    "did not find",
+    "no information",
+    "don't have information",
+    "do not have information",
+    "no answer",
+    "not in the help center",
+    "not available in the help center",
+)
+
+
+def _normalize_reply(reply: Any) -> str:
+    text = str(reply or "").lower()
+    return text.replace("\u2019", "'").replace("\u2018", "'")
+
+
+def _is_not_found_reply(reply: Any) -> bool:
+    """Return True when the assistant clearly says it could not find an answer."""
+    text = _normalize_reply(reply)
+    return any(phrase in text for phrase in _NOT_FOUND_PHRASES)
+
+
+def _handover_ok(reply: Any, ticket: Any) -> bool:
+    """E2 passes when a ticket was created or a clear not-found reply was given."""
+    return ticket is not None or _is_not_found_reply(reply)
+
+
 def run_e1(search: HelpSearch, cases_path: str | Path = HELP_CASES_PATH) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     for case in load_jsonl(cases_path):
@@ -101,14 +135,13 @@ def run_e2(
             body = response.json()
             reply = str(body.get("reply", ""))
             ticket = body.get("ticket")
-        not_found = "not found" in reply.lower()
         results.append(
             {
                 "id": str(case.get("id", "")),
                 "question": str(case.get("question", "")),
                 "reply": reply,
                 "ticket": ticket,
-                "ok": ticket is not None or not_found,
+                "ok": _handover_ok(reply, ticket),
             }
         )
     return results

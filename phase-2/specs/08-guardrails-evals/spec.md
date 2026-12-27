@@ -1,7 +1,7 @@
 # Spec: Guardrails and evals
 
 - Feature: 08 Guardrails and evals (Phase 2)
-- Status: Draft
+- Status: Done
 
 ## 1. Goal
 Add proof that the customer assistant is safe and useful before launch. Feature 8 extends the Phase 1 guardrails for the customer assistant, adds the Phase 2-specific limits and data/privacy protections, runs repeatable evaluations, and records the scores and replies for review.
@@ -59,3 +59,4 @@ Add proof that the customer assistant is safe and useful before launch. Feature 
 
 ## 8. Change log
 - v1 (2026-12-26): initial Feature 8 specification derived from the Phase 2 brief and technical requirements.
+- v2 (2026-12-27): completed real Phase 2 evals (E1 20/20, E2 9/10, E3 10/10) and saved `evals/results_phase2.md`; E2 runner now recognises clear not-found wording, and the customer prompt guides out-of-scope questions to a not-found reply with a ticket offer.
