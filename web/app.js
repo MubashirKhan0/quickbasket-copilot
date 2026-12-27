@@ -27,6 +27,7 @@
     view: "chat",
     ticketsLoading: false,
     loginBusy: false,
+    fromUnifiedLogin: false,
   };
 
   const dom = {};
@@ -197,6 +198,7 @@
     state.busy = false;
     state.view = "chat";
     state.ticketsLoading = false;
+    state.fromUnifiedLogin = false;
   }
 
   function clearChatMessages() {
@@ -246,6 +248,28 @@
     }
   }
 
+  function readHandoffSession() {
+    const raw = window.location.hash || "";
+    if (raw.indexOf("#session=") !== 0) {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(decodeURIComponent(raw.slice("#session=".length)));
+      if (!parsed || typeof parsed.token !== "string" || !parsed.token) {
+        return null;
+      }
+      return parsed;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function clearHandoffHash() {
+    if (window.history && typeof window.history.replaceState === "function") {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+  }
+
   function startSession(data) {
     state.token = typeof data.token === "string" ? data.token : "";
     state.customerId = typeof data.customer_id === "string" ? data.customer_id : "";
@@ -290,6 +314,10 @@
   }
 
   function handleAuthExpiry() {
+    if (state.fromUnifiedLogin) {
+      window.location.href = "/?expired=1";
+      return;
+    }
     showLogin(SESSION_EXPIRED_MESSAGE);
   }
 
@@ -621,7 +649,11 @@
         dom.logoutBtn.disabled = false;
       }
       if (state.token === requestToken) {
+        const returnToUnified = state.fromUnifiedLogin;
         showLogin("");
+        if (returnToUnified) {
+          window.location.href = "/";
+        }
       }
     }
   }
@@ -643,6 +675,13 @@
   function init() {
     cacheDom();
     bindEvents();
+    const handoff = readHandoffSession();
+    if (handoff) {
+      clearHandoffHash();
+      state.fromUnifiedLogin = true;
+      startSession(handoff);
+      return;
+    }
     showLogin("");
   }
 

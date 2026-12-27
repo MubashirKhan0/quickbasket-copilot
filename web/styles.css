@@ -405,8 +405,8 @@ textarea {
   flex-direction: column;
   gap: 12px;
   min-height: 220px;
-  max-height: 55vh;
-  overflow-y: auto;
+  max-height: none;
+  overflow-y: visible;
   padding: 4px 2px 8px;
 }
 
@@ -680,7 +680,8 @@ textarea {
   }
 
   .chat-messages {
-    max-height: 58vh;
+    max-height: none;
+    overflow-y: visible;
   }
 
   .login-card {

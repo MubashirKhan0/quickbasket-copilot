@@ -3,28 +3,23 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>QuickBasket Support Copilot</title>
+  <title>QuickBasket | Sign in</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
-  <link rel="stylesheet" href="styles.css?v=1">
+  <link rel="stylesheet" href="styles.css?v=20261229">
 </head>
 <body>
   <section id="staff-login-view" class="staff-login-view" aria-labelledby="staff-login-title">
     <form id="staff-login-form" class="staff-login-card">
       <div class="brand-mark" aria-hidden="true">QB</div>
-      <p class="eyebrow">QuickBasket Staff</p>
-      <h1 id="staff-login-title">Staff console login</h1>
-      <p class="staff-login-intro">Sign in with an authorized staff or administrator account.</p>
-      <label for="staff-username">Username</label>
-      <input id="staff-username" name="username" autocomplete="username" required>
+      <p class="eyebrow">QuickBasket</p>
+      <h1 id="staff-login-title">One login for everyone</h1>
+      <p class="staff-login-intro">Customers: enter your Customer ID and the last 4 digits of your phone. Staff and admins: enter your username and password. We will open the right workspace for you.</p>
+      <label for="staff-username">Username or Customer ID</label>
+      <input id="staff-username" name="username" autocomplete="username" placeholder="e.g. C-101 or staff" required>
       <label for="staff-password">Password</label>
-      <input id="staff-password" name="password" type="password" autocomplete="current-password" required>
+      <input id="staff-password" name="password" type="password" autocomplete="current-password" placeholder="Password or 4 digits" required>
       <p id="staff-login-error" class="alert alert-error" role="alert" hidden></p>
       <button id="staff-login-submit" class="btn btn-primary" type="submit">Sign in</button>
-      <div class="staff-demo-credentials">
-        <strong>Demo credentials</strong>
-        <span>Staff: <code>staff</code> / <code>staff123</code></span>
-        <span>Admin: <code>admin</code> / <code>admin123</code></span>
-      </div>
     </form>
   </section>
   <div id="staff-shell" hidden>
@@ -39,10 +34,11 @@
           </svg>
         </div>
         <div>
-          <h1>QuickBasket <span>Support Copilot</span></h1>
-          <p class="tagline">Staff console for orders, products, refunds and triage</p>
+          <h1>QuickBasket <span id="console-title">Support Copilot</span></h1>
+          <p id="console-tagline" class="tagline">Staff console for orders, products, refunds and triage</p>
         </div>
       </div>
+      <span id="role-badge" class="role-badge" hidden></span>
       <div id="health-pill" class="status-pill status-offline" role="status" aria-live="polite">
         <span class="status-dot" aria-hidden="true"></span>
         <span id="health-text">Checking server…</span>
@@ -65,7 +61,33 @@
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16"></path><path d="M4 12h16"></path><path d="M4 18h10"></path></svg>
         Logs
       </button>
+      <button type="button" class="tab" role="tab" id="tab-admin" data-tab="admin" aria-selected="false" aria-controls="panel-admin" tabindex="-1" hidden>
+        Administration
+      </button>
     </nav>
+
+    <section id="panel-admin" class="panel" role="tabpanel" aria-labelledby="tab-admin" hidden>
+      <div class="panel-head">
+        <div>
+          <h2>Administration</h2>
+          <p class="panel-hint">Administrator overview for QuickBasket support operations.</p>
+        </div>
+      </div>
+      <div class="admin-grid">
+        <article class="admin-card">
+          <h3>Accounts</h3>
+          <p>Staff and administrator access for the support console.</p>
+        </article>
+        <article class="admin-card">
+          <h3>Operations</h3>
+          <p>Monitor support chat, triage and audit logs.</p>
+        </article>
+        <article class="admin-card">
+          <h3>System</h3>
+          <p>Server status is shown in the header health indicator.</p>
+        </article>
+      </div>
+    </section>
 
     <!-- Chat -->
     <section id="panel-chat" class="panel is-active" role="tabpanel" aria-labelledby="tab-chat">
@@ -200,6 +222,6 @@
   </footer>
   </div>
 
-  <script src="app.js?v=1"></script>
+  <script src="app.js?v=20261229"></script>
 </body>
 </html>

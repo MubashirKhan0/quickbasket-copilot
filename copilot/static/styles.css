@@ -1,3 +1,12 @@
+[hidden] {
+  display: none !important;
+}
+
+.staff-login-view[hidden],
+#staff-shell[hidden] {
+  display: none !important;
+}
+
 .staff-login-view {
   min-height: 100vh;
   display: grid;
@@ -34,13 +43,37 @@
   margin-bottom: 4px !important;
 }
 
-.staff-demo-credentials {
+.role-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #e8f3ed;
+  color: #245844;
+  font-size: .78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .08em;
+}
+
+.admin-grid {
   display: grid;
-  gap: 4px;
-  padding-top: 12px;
-  border-top: 1px solid #dde5e0;
-  color: #617069;
-  font-size: .82rem;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px;
+  margin-top: 20px;
+}
+
+.admin-card {
+  padding: 18px;
+  border: 1px solid #dce5e0;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.admin-card h3,
+.admin-card p {
+  margin: 0 0 8px;
 }
 
 :root {

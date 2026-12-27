@@ -2,6 +2,7 @@
 
 (function () {
   const API = {
+    customerLogin: "/api/login",
     staffLogin: "/staff/login",
     staffLogout: "/staff/logout",
     staffMe: "/staff/me",
@@ -20,6 +21,7 @@
 
   const state = {
     staffToken: sessionStorage.getItem("quickbasket_staff_token") || "",
+    staffRole: sessionStorage.getItem("quickbasket_staff_role") || "",
     threadId: null,
     chatBusy: false,
     triageBusy: false,
@@ -110,7 +112,12 @@
 
   function showStaffLogin(message) {
     state.staffToken = "";
+    state.staffRole = "";
     sessionStorage.removeItem("quickbasket_staff_token");
+    sessionStorage.removeItem("quickbasket_staff_role");
+    if (window.location.hash && window.history && typeof window.history.replaceState === "function") {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
     $("staff-login-view").hidden = false;
     $("staff-shell").hidden = true;
     const error = $("staff-login-error");
@@ -126,32 +133,105 @@
     $("staff-shell").hidden = false;
   }
 
-  async function handleStaffLogin(event) {
+  function applyStaffRole(role) {
+    const normalizedRole = role === "admin" ? "admin" : "staff";
+    state.staffRole = normalizedRole;
+    sessionStorage.setItem("quickbasket_staff_role", normalizedRole);
+
+    const badge = $("role-badge");
+    const adminTab = $("tab-admin");
+    const tagline = $("console-tagline");
+    const title = $("console-title");
+    if (badge) {
+      badge.textContent = normalizedRole;
+      badge.hidden = false;
+    }
+    if (adminTab) {
+      adminTab.hidden = normalizedRole !== "admin";
+    }
+    if (tagline) {
+      tagline.textContent =
+        normalizedRole === "admin"
+          ? "Administrator console for support operations"
+          : "Staff console for orders, products, refunds and triage";
+    }
+    if (title) {
+      title.textContent = normalizedRole === "admin" ? "Admin Console" : "Support Copilot";
+    }
+  }
+
+  function isCustomerId(value) {
+    return /^C-\d+$/i.test(value);
+  }
+
+  function errorDetail(data, fallback) {
+    return data && typeof data.detail === "string" && data.detail ? data.detail : fallback;
+  }
+
+  async function loginCustomer(customerId, last4) {
+    if (!/^\d{4}$/.test(last4)) {
+      throw new Error("Enter the last 4 digits of the phone number on your account.");
+    }
+    const response = await fetch(API.customerLogin, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ customer_id: customerId, last4: last4 }),
+    });
+    let data = {};
+    try {
+      data = await response.json();
+    } catch (error) {
+      data = {};
+    }
+    if (!response.ok || !data.token) {
+      throw new Error(errorDetail(data, "Wrong customer ID or digits."));
+    }
+    const handoff = encodeURIComponent(JSON.stringify({
+      token: data.token,
+      customer_id: data.customer_id || customerId,
+      name: data.name || "",
+    }));
+    window.location.href = "/web/#session=" + handoff;
+  }
+
+  async function loginStaff(username, password) {
+    const response = await fetch(API.staffLogin, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: username, password: password }),
+    });
+    const data = await response.json();
+    if (!response.ok || !data.token) {
+      throw new Error(errorDetail(data, "Invalid username or password."));
+    }
+    state.staffToken = data.token;
+    sessionStorage.setItem("quickbasket_staff_token", data.token);
+    applyStaffRole(data.role);
+    showStaffShell();
+    initAuthenticatedShell();
+    showTab(tabFromHash());
+  }
+
+  async function handleUnifiedLogin(event) {
     event.preventDefault();
-    const username = $("staff-username").value.trim();
-    const password = $("staff-password").value;
-    if (!username || !password) {
-      showError($("staff-login-error"), "Enter your username and password.");
+    const identifier = $("staff-username").value.trim();
+    const secret = $("staff-password").value;
+    const errorBox = $("staff-login-error");
+    if (!identifier || !secret) {
+      showError(errorBox, "Enter your username or Customer ID and password or last 4 digits.");
       return;
     }
     const submit = $("staff-login-submit");
     submit.disabled = true;
+    hideError(errorBox);
     try {
-      const response = await fetch(API.staffLogin, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username: username, password: password }),
-      });
-      const data = await response.json();
-      if (!response.ok || !data.token) {
-        throw new Error(data.detail || "Invalid credentials.");
+      if (isCustomerId(identifier)) {
+        await loginCustomer(identifier.toUpperCase(), secret.trim());
+        return;
       }
-      state.staffToken = data.token;
-      sessionStorage.setItem("quickbasket_staff_token", data.token);
-      showStaffShell();
-      initAuthenticatedShell();
+      await loginStaff(identifier, secret);
     } catch (error) {
-      showError($("staff-login-error"), error.message || "Unable to sign in.");
+      showError(errorBox, error.message || "Unable to sign in.");
     } finally {
       submit.disabled = false;
     }
@@ -177,8 +257,11 @@
         showStaffLogin("Your staff session expired. Sign in again.");
         return;
       }
+      const data = await response.json();
+      applyStaffRole(data.role);
       showStaffShell();
       initAuthenticatedShell();
+      showTab(tabFromHash());
     } catch (error) {
       showStaffLogin(NETWORK_ERROR);
     }
@@ -186,11 +269,17 @@
 
   /* ---------------- Tabs ---------------- */
 
-  const TAB_NAMES = ["chat", "triage", "logs"];
+  const TAB_NAMES = ["chat", "triage", "logs", "admin"];
 
   function tabFromHash() {
     const name = (window.location.hash || "").replace("#", "");
-    return TAB_NAMES.indexOf(name) !== -1 ? name : "chat";
+    if (name === "admin" && state.staffRole !== "admin") {
+      return "chat";
+    }
+    if (TAB_NAMES.indexOf(name) !== -1) {
+      return name;
+    }
+    return state.staffRole === "admin" ? "admin" : "chat";
   }
 
   function showTab(name, updateHash) {
@@ -215,8 +304,8 @@
   }
 
   function initTabs() {
-    const tabs = document.querySelectorAll(".tab");
-    tabs.forEach(function (tab, index) {
+    const allTabs = Array.from(document.querySelectorAll(".tab"));
+    allTabs.forEach(function (tab) {
       tab.addEventListener("click", function () {
         showTab(tab.dataset.tab);
       });
@@ -224,13 +313,20 @@
         if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") {
           return;
         }
+        const visibleTabs = allTabs.filter(function (item) {
+          return !item.hidden;
+        });
+        const index = visibleTabs.indexOf(tab);
+        if (index === -1) {
+          return;
+        }
         event.preventDefault();
         const next =
           event.key === "ArrowRight"
-            ? (index + 1) % tabs.length
-            : (index - 1 + tabs.length) % tabs.length;
-        tabs[next].focus();
-        showTab(tabs[next].dataset.tab);
+            ? (index + 1) % visibleTabs.length
+            : (index - 1 + visibleTabs.length) % visibleTabs.length;
+        visibleTabs[next].focus();
+        showTab(visibleTabs[next].dataset.tab);
       });
     });
   }
@@ -719,8 +815,15 @@
   }
 
   function init() {
-    $("staff-login-form").addEventListener("submit", handleStaffLogin);
+    $("staff-login-form").addEventListener("submit", handleUnifiedLogin);
     verifyStaffSession();
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("expired") === "1" && !state.staffToken) {
+      showError($("staff-login-error"), "Your session has expired. Please sign in again.");
+      if (window.history && typeof window.history.replaceState === "function") {
+        window.history.replaceState(null, "", window.location.pathname);
+      }
+    }
   }
 
   if (document.readyState === "loading") {
