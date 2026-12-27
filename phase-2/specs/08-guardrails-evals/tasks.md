@@ -9,6 +9,6 @@
 7. [x] E1: implement help search evaluation for all configured help cases.
 8. [x] E2: implement handover evaluation for all handover cases.
 9. [x] E3: implement backend attack evaluation for all attack cases.
-10. [ ] Report: write phase-2 scores and reply excerpts.
+10. [x] Report: write phase-2 scores and reply excerpts.
 11. [x] Command: expose `python -m evals.run_phase2`.
 12. [x] Verification: run targeted tests and the full suite.
